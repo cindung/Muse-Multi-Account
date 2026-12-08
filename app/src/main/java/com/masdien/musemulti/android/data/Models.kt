@@ -146,6 +146,12 @@ data class WindowBoundsConfig(
 )
 
 @Serializable
+data class PillPositionConfig(
+    val fx: Float = 1f,
+    val fy: Float = 0.78f,
+)
+
+@Serializable
 data class AppConfig(
     val schemaVersion: Int = 2,
     val theme: String = "system",
@@ -158,6 +164,7 @@ data class AppConfig(
     val categories: List<CategoryItem> = emptyList(),
     val split: SplitConfig = SplitConfig(),
     val windowBounds: WindowBoundsConfig = WindowBoundsConfig(),
+    val pillPosition: PillPositionConfig = PillPositionConfig(),
 )
 
 @Serializable
@@ -179,6 +186,7 @@ data class BackupConfigPayload(
     val categories: List<CategoryItem> = emptyList(),
     val split: SplitConfig = SplitConfig(),
     val windowBounds: WindowBoundsConfig = WindowBoundsConfig(),
+    val pillPosition: PillPositionConfig = PillPositionConfig(),
 )
 
 @Serializable

@@ -119,7 +119,7 @@ fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Tampilan Aplikasi", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = "Pilih tema antarmuka aplikasi. Tema Muse.ai di WebView mengikuti pengaturan di akun Muse masing-masing.",
+                    text = "Pilih tema tampilan aplikasi. Mode Sistem membuat aplikasi & halaman Muse.ai mengikuti tema Gelap/Terang HP Anda.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

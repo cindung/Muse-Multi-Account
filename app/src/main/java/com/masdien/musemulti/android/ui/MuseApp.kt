@@ -52,13 +52,14 @@ fun MuseApp(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 840.dp
+        val hideBottomBar = state.destination == AppDestination.MUSE && state.accounts.isNotEmpty()
 
         Scaffold(
             contentWindowInsets = WindowInsets(0),
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && !hideBottomBar) {
                     MuseBottomBar(
                         current = state.destination,
                         unreadDiscussion = state.slackUnreadCount,

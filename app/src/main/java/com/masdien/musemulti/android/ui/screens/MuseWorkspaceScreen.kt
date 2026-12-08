@@ -13,60 +13,89 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.masdien.musemulti.android.AppDestination
 import com.masdien.musemulti.android.MuseUiState
 import com.masdien.musemulti.android.MuseViewModel
+import com.masdien.musemulti.android.data.AccountItem
 import com.masdien.musemulti.android.data.AccountRuntimeStatus
 import com.masdien.musemulti.android.data.MuseConstants
+import kotlin.math.roundToInt
 
 private val ALLOWED_REMOTE_HOSTS = setOf(
     "muse.ai",
@@ -94,6 +123,15 @@ private fun isAllowedRemoteHost(host: String): Boolean {
         clean.endsWith(".gstatic.com")
 }
 
+private fun accountAvatarColor(account: AccountItem, fallbackIndex: Int): Color {
+    val idx = if (account.colorIndex in MuseConstants.AVATAR_COLORS.indices) {
+        account.colorIndex
+    } else {
+        fallbackIndex.mod(MuseConstants.AVATAR_COLORS.size)
+    }
+    return Color(MuseConstants.AVATAR_COLORS[idx])
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MuseWorkspaceScreen(
@@ -101,9 +139,13 @@ fun MuseWorkspaceScreen(
     state: MuseUiState,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val activeSlot = state.activeSlotId
+    val activeIndex = state.accounts.indexOfFirst { it.slotId == activeSlot }.coerceAtLeast(0)
     val activeAcc = state.accounts.firstOrNull { it.slotId == activeSlot }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
+    var showQuickSwitcher by rememberSaveable { mutableStateOf(false) }
+    var multiProfileBannerDismissed by rememberSaveable { mutableStateOf(false) }
 
     val activeWebView = if (activeAcc != null) {
         remember(activeAcc.slotId) {
@@ -121,123 +163,116 @@ fun MuseWorkspaceScreen(
         null
     }
 
-    BackHandler(enabled = activeWebView?.canGoBack() == true) {
-        activeWebView?.goBack()
+    BackHandler(enabled = activeAcc != null) {
+        if (activeWebView?.canGoBack() == true) {
+            activeWebView.goBack()
+        } else {
+            vm.setDestination(AppDestination.ACCOUNTS)
+        }
     }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0),
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                ),
-                title = {
-                    Text(
-                        text = activeAcc?.let {
-                            if (it.note.isNotBlank()) "${it.name} · ${it.note}" else it.name
-                        } ?: "Workspace Muse",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                },
-                actions = {
-                    if (activeAcc != null) {
-                        IconButton(onClick = { vm.reloadWebView(activeAcc.slotId) }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Muat ulang")
-                        }
-                        IconButton(onClick = {
-                            val url = activeWebView?.url?.takeIf { it.startsWith("https://") } ?: MuseConstants.MUSE_URL
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        }) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Buka di browser")
-                        }
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
+    if (activeAcc == null || activeWebView == null) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            if (state.accounts.isNotEmpty()) {
-                Row(
+            Text(
+                text = "Belum ada akun Muse. Tambahkan atau impor akun di tab Akun / Setelan.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    } else {
+        var containerSize by remember { mutableStateOf(IntSize.Zero) }
+        var pillSize by remember { mutableStateOf(IntSize.Zero) }
+        var fx by remember { mutableFloatStateOf(state.config.pillPosition.fx) }
+        var fy by remember { mutableFloatStateOf(state.config.pillPosition.fy) }
+
+        LaunchedEffect(state.config.pillPosition) {
+            fx = state.config.pillPosition.fx
+            fy = state.config.pillPosition.fy
+        }
+
+        val edgeMarginPx = with(density) { 10.dp.roundToPx() }
+        val currentContainer by rememberUpdatedState(containerSize)
+        val currentPill by rememberUpdatedState(pillSize)
+        val rt = state.runtimeStatuses[activeAcc.slotId] ?: AccountRuntimeStatus.Unloaded
+        val pillColor = accountAvatarColor(activeAcc, activeIndex)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .onSizeChanged { containerSize = it },
+        ) {
+            key(activeAcc.slotId) {
+                AndroidView(
+                    factory = { _ ->
+                        (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
+                        activeWebView
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            if (rt is AccountRuntimeStatus.Loading) {
+                LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    state.accounts.forEachIndexed { idx, acc ->
-                        val cIdx = if (acc.colorIndex in MuseConstants.AVATAR_COLORS.indices) {
-                            acc.colorIndex
-                        } else {
-                            idx % MuseConstants.AVATAR_COLORS.size
-                        }
-                        FilterChip(
-                            selected = acc.slotId == activeSlot,
-                            onClick = { vm.openAccountInMuse(acc.slotId) },
-                            leadingIcon = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(MuseConstants.AVATAR_COLORS[cIdx])),
-                                )
-                            },
-                            label = {
-                                Text(if (acc.note.isNotBlank()) "${acc.name} · ${acc.note}" else acc.name)
-                            },
-                        )
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        .height(2.dp)
+                        .align(Alignment.TopCenter),
+                )
             }
 
-            if (!state.multiProfileSupported && activeAcc != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter),
+            ) {
+                if (!state.multiProfileSupported && !multiProfileBannerDismissed) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.95f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(
-                            Icons.Rounded.WarningAmber,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "Perbarui Android System WebView di Play Store agar isolasi Multi-Profile berjalan penuh.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Perbarui Android System WebView agar isolasi Multi-Profile berjalan penuh.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { multiProfileBannerDismissed = true },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Tutup peringatan",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
                     }
                 }
-            }
 
-            if (activeAcc == null || activeWebView == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Belum ada akun Muse. Tambahkan akun terlebih dahulu di tab Akun.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            } else {
-                val rt = state.runtimeStatuses[activeAcc.slotId] ?: AccountRuntimeStatus.Unloaded
-                if (rt is AccountRuntimeStatus.Loading) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
                 if (rt is AccountRuntimeStatus.Error) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -263,19 +298,75 @@ fun MuseWorkspaceScreen(
                         }
                     }
                 }
-
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    key(activeAcc.slotId) {
-                        AndroidView(
-                            factory = { _ ->
-                                (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
-                                activeWebView
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
             }
+
+            if (containerSize.width > 0 && containerSize.height > 0) {
+                FloatingAccountPill(
+                    name = activeAcc.name,
+                    color = pillColor,
+                    hasUnread = state.slackUnreadCount > 0,
+                    modifier = Modifier
+                        .offset {
+                            val maxX = (containerSize.width - pillSize.width - edgeMarginPx * 2).coerceAtLeast(0)
+                            val maxY = (containerSize.height - pillSize.height - edgeMarginPx * 2).coerceAtLeast(0)
+                            val xPx = edgeMarginPx + (fx.coerceIn(0f, 1f) * maxX).roundToInt()
+                            val yPx = edgeMarginPx + (fy.coerceIn(0f, 1f) * maxY).roundToInt()
+                            IntOffset(xPx, yPx)
+                        }
+                        .onSizeChanged { pillSize = it }
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragEnd = {
+                                    val snappedFx = if (fx < 0.5f) 0f else 1f
+                                    val clampedFy = fy.coerceIn(0.06f, 0.92f)
+                                    fx = snappedFx
+                                    fy = clampedFy
+                                    vm.savePillPosition(snappedFx, clampedFy)
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val mx = (currentContainer.width - currentPill.width - edgeMarginPx * 2)
+                                        .coerceAtLeast(1)
+                                        .toFloat()
+                                    val my = (currentContainer.height - currentPill.height - edgeMarginPx * 2)
+                                        .coerceAtLeast(1)
+                                        .toFloat()
+                                    fx = (fx + dragAmount.x / mx).coerceIn(0f, 1f)
+                                    fy = (fy + dragAmount.y / my).coerceIn(0f, 1f)
+                                },
+                            )
+                        },
+                    onClick = { showQuickSwitcher = true },
+                )
+            }
+        }
+    }
+
+    if (showQuickSwitcher && activeAcc != null) {
+        ModalBottomSheet(onDismissRequest = { showQuickSwitcher = false }) {
+            QuickSwitcherSheetContent(
+                activeAccount = activeAcc,
+                accounts = state.accounts,
+                runtimeStatuses = state.runtimeStatuses,
+                unreadDiscussion = state.slackUnreadCount,
+                onReload = {
+                    vm.reloadWebView(activeAcc.slotId)
+                    showQuickSwitcher = false
+                },
+                onOpenBrowser = {
+                    val url = activeWebView?.url?.takeIf { it.startsWith("https://") } ?: MuseConstants.MUSE_URL
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    showQuickSwitcher = false
+                },
+                onNavigate = { dest ->
+                    showQuickSwitcher = false
+                    vm.setDestination(dest)
+                },
+                onSelectAccount = { slotId ->
+                    showQuickSwitcher = false
+                    vm.openAccountInMuse(slotId)
+                },
+            )
         }
     }
 
@@ -306,6 +397,241 @@ fun MuseWorkspaceScreen(
     }
 }
 
+@Composable
+private fun FloatingAccountPill(
+    name: String,
+    color: Color,
+    hasUnread: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+            Text(
+                text = name,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (hasUnread) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.UnfoldMore,
+                contentDescription = "Ganti akun atau menu",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickSwitcherSheetContent(
+    activeAccount: AccountItem,
+    accounts: List<AccountItem>,
+    runtimeStatuses: Map<String, AccountRuntimeStatus>,
+    unreadDiscussion: Int,
+    onReload: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onNavigate: (AppDestination) -> Unit,
+    onSelectAccount: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = activeAccount.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (activeAccount.note.isNotBlank()) {
+                    Text(
+                        text = activeAccount.note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            IconButton(onClick = onReload) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Muat ulang")
+            }
+            IconButton(onClick = onOpenBrowser) {
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Buka di browser")
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilledTonalButton(
+                onClick = { onNavigate(AppDestination.DISCUSSION) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
+            ) {
+                Icon(Icons.Rounded.Forum, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (unreadDiscussion > 0) "Diskusi ($unreadDiscussion)" else "Diskusi",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                )
+            }
+            FilledTonalButton(
+                onClick = { onNavigate(AppDestination.ACCOUNTS) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
+            ) {
+                Icon(Icons.Rounded.Group, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "Akun (${accounts.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                )
+            }
+            FilledTonalButton(
+                onClick = { onNavigate(AppDestination.SETTINGS) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
+            ) {
+                Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "Setelan",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        Text(
+            text = "Pindah Akun Muse",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            itemsIndexed(accounts, key = { _, acc -> acc.slotId }) { idx, acc ->
+                val isActive = acc.slotId == activeAccount.slotId
+                val badgeColor = accountAvatarColor(acc, idx)
+                val initial = acc.name.firstOrNull()?.uppercaseChar()?.toString() ?: "M"
+                val rtLabel = when (val st = runtimeStatuses[acc.slotId]) {
+                    is AccountRuntimeStatus.Online -> "Siap"
+                    is AccountRuntimeStatus.Loading -> "Memuat…"
+                    is AccountRuntimeStatus.LoginRequired -> "Perlu login"
+                    is AccountRuntimeStatus.Error -> "Gangguan"
+                    else -> "Belum dibuka"
+                }
+
+                Surface(
+                    onClick = { onSelectAccount(acc.slotId) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isActive) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        Color.Transparent
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(badgeColor),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = initial,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = acc.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sub = if (acc.note.isNotBlank()) "${acc.note} · $rtLabel" else rtLabel
+                            Text(
+                                text = sub,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (isActive) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Akun aktif",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun configureAccountProfileCookies(webView: WebView, slotId: String) {
     // Must be called before touching settings, CookieManager, WebViewClient, or loadUrl
     val profileCookies = if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
@@ -318,6 +644,22 @@ private fun configureAccountProfileCookies(webView: WebView, slotId: String) {
     }
     profileCookies.setAcceptCookie(true)
     profileCookies.setAcceptThirdPartyCookies(webView, true)
+}
+
+private fun configureWebViewThemeAndSecurity(webView: WebView, supportMultipleWindows: Boolean) {
+    webView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+    webView.settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        allowFileAccess = false
+        allowContentAccess = false
+        setSupportMultipleWindows(supportMultipleWindows)
+        javaScriptCanOpenWindowsAutomatically = supportMultipleWindows
+        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(this, true) }
+        }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -334,13 +676,7 @@ private fun createConfiguredWebView(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.allowFileAccess = false
-        settings.allowContentAccess = false
-        settings.setSupportMultipleWindows(true)
-        settings.javaScriptCanOpenWindowsAutomatically = true
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        configureWebViewThemeAndSecurity(this, supportMultipleWindows = true)
 
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -383,11 +719,7 @@ private fun createConfiguredWebView(
             ): Boolean {
                 val popup = WebView(context).apply {
                     configureAccountProfileCookies(this, slotId)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    configureWebViewThemeAndSecurity(this, supportMultipleWindows = false)
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
                             return req?.url?.scheme?.lowercase() != "https"

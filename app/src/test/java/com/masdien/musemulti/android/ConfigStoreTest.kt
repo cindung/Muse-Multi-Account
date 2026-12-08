@@ -139,4 +139,33 @@ class ConfigStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun pillPositionClampsAndPersistsAcrossReloads() {
+        val dir = Files.createTempDirectory("muse-android-pill-").toFile()
+        try {
+            val store = ConfigStore(dir)
+            val saved = store.setPillPosition(-0.5f, 1.8f)
+            assertEquals(0f, saved.pillPosition.fx)
+            assertEquals(1f, saved.pillPosition.fy)
+
+            val reloaded = ConfigStore(dir).getConfig()
+            assertEquals(0f, reloaded.pillPosition.fx)
+            assertEquals(1f, reloaded.pillPosition.fy)
+
+            val sysBackup = """
+                {
+                  "type": "muse-multi-account-config-backup",
+                  "schemaVersion": 1,
+                  "accounts": [{"slotId":"acc-01","name":"Muse"}],
+                  "config": {"theme":"system"}
+                }
+            """.trimIndent()
+            val parsed = store.parseConfigBackup(sysBackup)
+            assertTrue(parsed is BackupParseResult.Success)
+            assertEquals("system", (parsed as BackupParseResult.Success).summary.theme)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

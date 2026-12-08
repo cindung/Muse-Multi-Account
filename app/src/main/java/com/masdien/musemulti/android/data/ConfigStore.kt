@@ -100,6 +100,21 @@ class ConfigStore(private val baseDir: File) {
             categories = validCats,
             split = SplitConfig(ratio = Math.round(ratio * 10000.0) / 10000.0),
             sidebar = cfg.sidebar.copy(width = cfg.sidebar.width.coerceIn(180, 280)),
+            pillPosition = PillPositionConfig(
+                fx = cfg.pillPosition.fx.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f,
+                fy = cfg.pillPosition.fy.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.78f,
+            ),
+        )
+    }
+
+    fun setPillPosition(fx: Float, fy: Float): AppConfig = synchronized(lock) {
+        writeConfigInternal(
+            readConfigInternal().copy(
+                pillPosition = PillPositionConfig(
+                    fx = fx.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f,
+                    fy = fy.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.78f,
+                ),
+            ),
         )
     }
 
@@ -331,7 +346,7 @@ class ConfigStore(private val baseDir: File) {
                 )
             }
         val prunedExpanded = rawCfg.sidebar.expandedDetailsByAccountId.filterKeys { it in seenSlots }
-        val theme = if (rawCfg.theme == "light") "light" else "dark"
+        val theme = if (rawCfg.theme in setOf("dark", "light", "system")) rawCfg.theme else "dark"
         val cleanRatio = rawCfg.split.ratio.coerceIn(0.30, 0.70)
         val cleanCfg = rawCfg.copy(
             theme = theme,

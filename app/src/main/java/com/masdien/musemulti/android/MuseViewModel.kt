@@ -227,6 +227,11 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         refreshStoreState()
     }
 
+    fun savePillPosition(fx: Float, fy: Float) {
+        val updated = store.setPillPosition(fx, fy)
+        _uiState.update { it.copy(config = updated) }
+    }
+
     // ---- Backup & Restore (Compatible with Windows Desktop) ----
 
     fun exportConfigBackup(): String = store.exportConfigBackupJson(BuildConfig.VERSION_NAME)
