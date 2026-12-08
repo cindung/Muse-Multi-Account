@@ -1,0 +1,89 @@
+package com.masdien.musemulti.android
+
+import com.masdien.musemulti.android.data.BackupParseResult
+import com.masdien.musemulti.android.data.ConfigStore
+import com.masdien.musemulti.android.data.MuseConstants
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+
+class ConfigStoreTest {
+    @Test
+    fun accountLifecycleEnforcesMaxSlotsAndSanitizes() {
+        val dir = Files.createTempDirectory("muse-android-store-").toFile()
+        try {
+            val store = ConfigStore(dir)
+            repeat(10) { i ->
+                val res = store.addAccount("Akun ${i + 1}", note = "Role ${i + 1}", colorIndex = i % 5)
+                assertTrue(res.isSuccess)
+            }
+            val eleventh = store.addAccount("Ke-11")
+            assertTrue(eleventh.isFailure)
+            assertEquals(10, store.loadAccounts().size)
+
+            assertTrue(store.removeAccount("acc-05"))
+            assertEquals(9, store.loadAccounts().size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun exportAndImportDesktopCompatibleBackup() {
+        val srcDir = Files.createTempDirectory("muse-android-src-").toFile()
+        val dstDir = Files.createTempDirectory("muse-android-dst-").toFile()
+        try {
+            val src = ConfigStore(srcDir)
+            val a1 = src.addAccount("Muse", email = "m@x.id", note = "Manager", colorIndex = 2).getOrThrow()
+            val cat = src.createCategory("Tim Inti")!!
+            src.setAccountCategory(a1.slotId, cat.id, true)
+            src.setAccountExpanded(a1.slotId, true)
+            src.setTheme("light")
+
+            val exported = src.exportConfigBackupJson("1.0.0")
+            assertTrue(exported.contains(MuseConstants.CONFIG_BACKUP_TYPE))
+            assertTrue(exported.contains("\"includesSessions\": false"))
+
+            val dst = ConfigStore(dstDir)
+            val parsed = dst.importConfigBackup(exported)
+            assertTrue(parsed is BackupParseResult.Success)
+            val accs = dst.loadAccounts()
+            assertEquals(1, accs.size)
+            assertEquals("Muse", accs[0].name)
+            assertEquals("Manager", accs[0].note)
+            assertEquals(2, accs[0].colorIndex)
+            assertEquals("light", dst.getConfig().theme)
+            assertEquals(1, dst.getConfig().categories.size)
+            assertEquals(true, dst.getConfig().sidebar.expandedDetailsByAccountId[a1.slotId])
+        } finally {
+            srcDir.deleteRecursively()
+            dstDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rejectCorruptOversizedAndDuplicateBackupPayloads() {
+        val dir = Files.createTempDirectory("muse-android-bad-").toFile()
+        try {
+            val store = ConfigStore(dir)
+            assertTrue(store.parseConfigBackup("{not json") is BackupParseResult.Failure)
+            assertTrue(store.parseConfigBackup("x".repeat(MuseConstants.MAX_CONFIG_BACKUP_BYTES + 16)) is BackupParseResult.Failure)
+            val dupJson = """
+                {
+                  "type": "muse-multi-account-config-backup",
+                  "schemaVersion": 1,
+                  "accounts": [
+                    { "slotId": "acc-01", "name": "A" },
+                    { "slotId": "acc-01", "name": "B" }
+                  ],
+                  "config": {}
+                }
+            """.trimIndent()
+            assertTrue(store.parseConfigBackup(dupJson) is BackupParseResult.Failure)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+}
