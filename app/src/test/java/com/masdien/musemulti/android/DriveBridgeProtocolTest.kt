@@ -103,5 +103,7 @@ class DriveBridgeProtocolTest {
         assertEquals("1234567890-abcdef.apps.googleusercontent.com", cid)
         assertEquals("sec-xyz", csec)
         assertNotNull(DriveBridgeProtocol.maskClientId(cid))
+        assertEquals("", MuseConstants.DEFAULT_BRIDGE_FILE_ID)
+        assertEquals("", MuseConstants.EXPECTED_GOOGLE_EMAIL)
     }
 }

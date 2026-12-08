@@ -112,12 +112,17 @@ private val ALLOWED_REMOTE_HOSTS = setOf(
     "accountscenter.meta.com",
     "accounts.google.com",
     "oauth2.googleapis.com",
+    "apis.google.com",
+    "myaccount.google.com",
+    "consent.google.com",
+    "gds.google.com",
+    "www.google.com",
+    "accounts.youtube.com",
     "appleid.apple.com",
     "github.com",
     "login.microsoftonline.com",
     "login.live.com",
-    "slack.com",
-    "app.slack.com",
+    "challenges.cloudflare.com",
 )
 
 private fun isAllowedRemoteHost(host: String): Boolean {
@@ -125,10 +130,23 @@ private fun isAllowedRemoteHost(host: String): Boolean {
     if (clean.isEmpty()) return false
     if (clean in ALLOWED_REMOTE_HOSTS) return true
     return clean.endsWith(".muse.ai") ||
-        clean.endsWith(".slack.com") ||
+        clean.endsWith(".meta.com") ||
         clean.endsWith(".google.com") ||
         clean.endsWith(".googleusercontent.com") ||
         clean.endsWith(".gstatic.com")
+}
+
+private fun handleWebViewNavigation(
+    context: android.content.Context,
+    request: WebResourceRequest?,
+): Boolean {
+    val url = request?.url ?: return true
+    val scheme = url.scheme.orEmpty().lowercase()
+    if (scheme != "https") return true
+    val host = url.host.orEmpty()
+    if (isAllowedRemoteHost(host)) return false
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
+    return true
 }
 
 private fun accountAvatarColor(account: AccountItem, fallbackIndex: Int): Color {
@@ -524,19 +542,6 @@ private fun QuickSwitcherSheetContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             FilledTonalButton(
-                onClick = { onNavigate(AppDestination.DISCUSSION) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
-            ) {
-                Icon(Icons.Rounded.Forum, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = if (unreadDiscussion > 0) "Diskusi ($unreadDiscussion)" else "Diskusi",
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                )
-            }
-            FilledTonalButton(
                 onClick = { onNavigate(AppDestination.ACCOUNTS) },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
@@ -545,6 +550,19 @@ private fun QuickSwitcherSheetContent(
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = "Akun (${accounts.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                )
+            }
+            FilledTonalButton(
+                onClick = { onNavigate(AppDestination.DISCUSSION) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
+            ) {
+                Icon(Icons.Rounded.Forum, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (unreadDiscussion > 0) "Diskusi ($unreadDiscussion)" else "Diskusi",
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                 )
@@ -715,13 +733,7 @@ private fun createConfiguredWebView(
 
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val url = request?.url ?: return true
-                val scheme = url.scheme.orEmpty().lowercase()
-                if (scheme != "https") return true
-                val host = url.host.orEmpty()
-                if (isAllowedRemoteHost(host)) return false
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
-                return true
+                return handleWebViewNavigation(context, request)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -757,7 +769,7 @@ private fun createConfiguredWebView(
                     configureWebViewThemeAndSecurity(this, supportMultipleWindows = false)
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
-                            return req?.url?.scheme?.lowercase() != "https"
+                            return handleWebViewNavigation(context, req)
                         }
                     }
                     webChromeClient = object : WebChromeClient() {

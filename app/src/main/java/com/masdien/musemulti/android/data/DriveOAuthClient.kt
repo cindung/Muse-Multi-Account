@@ -78,13 +78,14 @@ class DriveOAuthClient(
 
     fun saveManualConfig(fileId: String, clientId: String, clientSecret: String): DrivePublicConfig {
         val prev = tokenStore.load()
-        val nextFileId = fileId.trim().let {
-            if (it.isEmpty()) MuseConstants.DEFAULT_BRIDGE_FILE_ID else {
-                if (!DriveBridgeProtocol.isValidDriveFileId(it)) {
-                    throw DriveApiException("Google Drive File ID tidak valid (10-120 karakter huruf/angka/-/_).")
-                }
-                it
+        val trimmedFileId = fileId.trim()
+        val nextFileId = if (trimmedFileId.isEmpty()) {
+            prev.fileId
+        } else {
+            if (!DriveBridgeProtocol.isValidDriveFileId(trimmedFileId)) {
+                throw DriveApiException("Google Drive File ID tidak valid (10-120 karakter huruf/angka/-/_).")
             }
+            trimmedFileId
         }
         val cleanClientId = clientId.trim().ifEmpty { prev.clientId }
         val cleanSecret = clientSecret.trim().ifEmpty { prev.clientSecret }
@@ -156,7 +157,9 @@ class DriveOAuthClient(
                 append("&code_challenge=").append(urlEnc(codeChallenge))
                 append("&code_challenge_method=S256")
                 append("&state=").append(urlEnc(expectedState))
-                append("&login_hint=").append(urlEnc(MuseConstants.EXPECTED_GOOGLE_EMAIL))
+                if (MuseConstants.EXPECTED_GOOGLE_EMAIL.isNotBlank()) {
+                    append("&login_hint=").append(urlEnc(MuseConstants.EXPECTED_GOOGLE_EMAIL))
+                }
             }
 
             withContext(Dispatchers.Main) {
@@ -177,10 +180,12 @@ class DriveOAuthClient(
                     sock.soTimeout = 5_000
                     val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
                     val requestLine = reader.readLine().orEmpty()
-                    // Drain HTTP headers briefly
-                    while (true) {
+                    // Drain HTTP headers briefly with upper bound
+                    var headerCount = 0
+                    while (headerCount < 64) {
                         val headerLine = reader.readLine() ?: break
                         if (headerLine.isEmpty()) break
+                        headerCount++
                     }
 
                     val target = requestLine.split(' ').getOrNull(1).orEmpty()
@@ -387,14 +392,17 @@ class DriveOAuthClient(
             obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
         }.getOrDefault("")
         return when (status) {
-            403 -> "Akun Google tidak memiliki izin akses ke file BRIDGE.json (${detail.ifEmpty { "403 Forbidden" }}). Pastikan login sebagai ${MuseConstants.EXPECTED_GOOGLE_EMAIL}."
-            404 -> "File BRIDGE.json tidak ditemukan di akun Google Drive ini (404). Pastikan File ID benar dan login sebagai ${MuseConstants.EXPECTED_GOOGLE_EMAIL}."
+            403 -> "Akun Google tidak memiliki izin akses ke file BRIDGE.json (${detail.ifEmpty { "403 Forbidden" }}). Pastikan login dengan akun Google yang memiliki izin akses."
+            404 -> "File BRIDGE.json tidak ditemukan di akun Google Drive ini (404). Pastikan File ID benar dan login dengan akun Google yang memiliki izin akses."
             else -> "Permintaan Google Drive gagal (HTTP $status${if (detail.isNotEmpty()) ": $detail" else ""})."
         }
     }
 
     suspend fun readBridgeRaw(): String {
-        val fileId = tokenStore.load().fileId.ifBlank { MuseConstants.DEFAULT_BRIDGE_FILE_ID }
+        val fileId = tokenStore.load().fileId.trim()
+        if (fileId.isEmpty()) {
+            throw DriveApiException("Google Drive File ID (BRIDGE.json) belum diatur. Isi File ID di pengaturan Google Drive terlebih dahulu.")
+        }
         val url = "$GOOGLE_DRIVE_API_BASE/files/${urlEnc(fileId)}?alt=media&supportsAllDrives=true"
         val (code, text) = executeDriveRequest({ token ->
             Request.Builder()
@@ -410,7 +418,10 @@ class DriveOAuthClient(
     }
 
     suspend fun writeBridgeJson(nextRoot: JsonObject) {
-        val fileId = tokenStore.load().fileId.ifBlank { MuseConstants.DEFAULT_BRIDGE_FILE_ID }
+        val fileId = tokenStore.load().fileId.trim()
+        if (fileId.isEmpty()) {
+            throw DriveApiException("Google Drive File ID (BRIDGE.json) belum diatur. Isi File ID di pengaturan Google Drive terlebih dahulu.")
+        }
         val url = "$GOOGLE_DRIVE_UPLOAD_BASE/files/${urlEnc(fileId)}?uploadType=media&supportsAllDrives=true"
         val payload = DriveBridgeProtocol.jsonPretty.encodeToString(nextRoot)
         val (code, text) = executeDriveRequest({ token ->
@@ -497,6 +508,8 @@ class DriveOAuthClient(
                 append("HTTP/1.1 $statusCode $statusText\r\n")
                 append("Content-Type: $contentType\r\n")
                 append("Content-Length: ${bytes.size}\r\n")
+                append("Cache-Control: no-store\r\n")
+                append("X-Frame-Options: DENY\r\n")
                 append("Connection: close\r\n\r\n")
             }
             out.write(header.toByteArray(Charsets.US_ASCII))

@@ -44,7 +44,13 @@ class AppUpdateManagerTest {
                 {
                   "name": "muse-multi-account-v1.0.4.apk",
                   "browser_download_url": "https://github.com/cindung/Muse-Multi-Account/releases/download/v1.0.4/muse.apk",
-                  "size": 18459753
+                  "size": 18459753,
+                  "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                  "name": "muse-multi-account-v1.0.4.apk.sha256",
+                  "browser_download_url": "https://github.com/cindung/Muse-Multi-Account/releases/download/v1.0.4/muse.apk.sha256",
+                  "size": 80
                 }
               ]
             }
@@ -59,6 +65,29 @@ class AppUpdateManagerTest {
             "https://github.com/cindung/Muse-Multi-Account/releases/download/v1.0.4/muse.apk",
             parsed.apkDownloadUrl,
         )
+        assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", parsed.expectedSha256)
+        assertEquals(
+            "https://github.com/cindung/Muse-Multi-Account/releases/download/v1.0.4/muse.apk.sha256",
+            parsed.sha256AssetUrl,
+        )
+
+        val withBodyShaFallback = """
+            {
+              "tag_name": "v1.0.9",
+              "body": "Perbaikan keamanan\nSHA256: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "html_url": "https://github.com/cindung/Muse-Multi-Account/releases/tag/v1.0.9",
+              "assets": [
+                {
+                  "name": "app-debug.apk",
+                  "browser_download_url": "https://github.com/cindung/Muse-Multi-Account/releases/download/v1.0.9/app-debug.apk",
+                  "size": 123456
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedBodySha = AppUpdateManager.parseReleaseJson(withBodyShaFallback)
+        assertNotNull(parsedBodySha)
+        assertEquals("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", parsedBodySha!!.expectedSha256)
 
         val withoutApk = """
             {
@@ -77,7 +106,7 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun hasValidApkMagicAndFindCachedApkVerifyZipHeader() {
+    fun hasValidApkMagicAndFindCachedApkVerifyZipHeaderSizeAndSha256() {
         val cacheDir = Files.createTempDirectory("muse-upd-cache-").toFile()
         try {
             val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
@@ -87,16 +116,48 @@ class AppUpdateManagerTest {
             htmlFile.writeText("<html>404</html>")
             assertFalse(AppUpdateManager.hasValidApkMagic(htmlFile))
             assertNull(mgr.findCachedApk("1.0.8"))
+            assertFalse(htmlFile.exists())
 
             val shortFile = File(updatesDir, "short.apk")
             shortFile.writeBytes(byteArrayOf(0x50, 0x4B))
             assertFalse(AppUpdateManager.hasValidApkMagic(shortFile))
 
-            htmlFile.writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00))
+            val validBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00)
+            htmlFile.writeBytes(validBytes)
+            val realSha = AppUpdateManager.computeSha256(htmlFile)
+            assertEquals(64, realSha.length)
             assertTrue(AppUpdateManager.hasValidApkMagic(htmlFile))
-            assertEquals(htmlFile.absolutePath, mgr.findCachedApk("1.0.8")?.absolutePath)
+            assertEquals(
+                htmlFile.absolutePath,
+                mgr.findCachedApk("1.0.8", expectedSizeBytes = validBytes.size.toLong(), expectedSha256 = realSha)?.absolutePath,
+            )
+
+            // Wrong expected size deletes cache and returns null
+            assertNull(mgr.findCachedApk("1.0.8", expectedSizeBytes = 999L, expectedSha256 = realSha))
+            assertFalse(htmlFile.exists())
+
+            // Wrong expected sha deletes cache and returns null
+            htmlFile.writeBytes(validBytes)
+            assertNull(
+                mgr.findCachedApk(
+                    "1.0.8",
+                    expectedSizeBytes = validBytes.size.toLong(),
+                    expectedSha256 = "0000000000000000000000000000000000000000000000000000000000000000",
+                ),
+            )
+            assertFalse(htmlFile.exists())
         } finally {
             cacheDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun parseSha256HexSupportsPrefixedSidecarAndRejectsInvalid() {
+        val hex = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        assertEquals(hex, AppUpdateManager.parseSha256Hex("sha256:$hex"))
+        assertEquals(hex, AppUpdateManager.parseSha256Hex("$hex  app-debug.apk"))
+        assertEquals(hex, AppUpdateManager.parseSha256Hex("SHA256: ${hex.uppercase()}"))
+        assertNull(AppUpdateManager.parseSha256Hex("not-a-sha"))
+        assertNull(AppUpdateManager.parseSha256Hex(null))
     }
 }

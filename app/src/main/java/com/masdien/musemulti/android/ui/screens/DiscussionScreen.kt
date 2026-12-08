@@ -108,12 +108,23 @@ fun DiscussionScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                val bytes = input.readBytes()
-                if (bytes.size > 256 * 1024) throw IllegalArgumentException("File credentials.json terlalu besar.")
-                String(bytes, Charsets.UTF_8)
+                val maxBytes = 256 * 1024
+                val buffer = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    if (out.size() + read > maxBytes) {
+                        throw IllegalArgumentException("File credentials.json terlalu besar (maks 256 KB).")
+                    }
+                    out.write(buffer, 0, read)
+                }
+                String(out.toByteArray(), Charsets.UTF_8)
             } ?: throw IllegalStateException("Tidak dapat membaca file.")
         }.onSuccess { rawText ->
             vm.importDriveCredentialsJson(rawText)
+        }.onFailure { err ->
+            vm.showMessage(err.message ?: "Gagal membaca file credentials.json.")
         }
     }
 
@@ -541,7 +552,7 @@ private fun DriveOnboardingView(
             Text("Hubungkan Google Drive BRIDGE.json", style = MaterialTheme.typography.titleLarge)
         }
         Text(
-            text = "Ruang Diskusi memakai single source of truth BRIDGE.json yang sama persis dengan aplikasi Windows Desktop. Cukup impor file credentials.json yang sama lalu login akun ${config.expectedEmail}.",
+            text = "Ruang Diskusi memakai single source of truth BRIDGE.json yang sama persis dengan aplikasi Windows Desktop. Cukup impor file credentials.json, isi File ID BRIDGE.json, lalu login dengan akun Google yang memiliki akses.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -118,7 +118,7 @@ private fun PreviewDiscussionContent(themeMode: String) {
                                 DriveStatusPill(connected = true)
                             }
                             Text(
-                                text = "rizalcreative.id@gmail.com · #103",
+                                text = "owner@example.com · #103",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                             )

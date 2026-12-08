@@ -9,8 +9,8 @@ object MuseConstants {
     const val CONFIG_BACKUP_VERSION = 1
     const val MAX_CONFIG_BACKUP_BYTES = 256 * 1024
 
-    const val DEFAULT_BRIDGE_FILE_ID = "1ZZGaQPMA5Dc7QCMhSiidYFtONWFPEWCT"
-    const val EXPECTED_GOOGLE_EMAIL = "rizalcreative.id@gmail.com"
+    const val DEFAULT_BRIDGE_FILE_ID = ""
+    const val EXPECTED_GOOGLE_EMAIL = ""
     const val DEFAULT_SENDER_ID = "owner"
     const val MAX_MESSAGE_CHARS = 4000
     val MESSAGE_KINDS: List<String> = listOf("pengumuman", "perintah", "permintaan", "balasan")
@@ -108,7 +108,7 @@ data class AppConfig(
     val theme: String = "system",
     val notificationsEnabled: Boolean = false,
     val tabOrder: List<String> = emptyList(),
-    val lastActiveView: String = "discussion",
+    val lastActiveView: String = "accounts",
     val lastActiveSlotId: String? = null,
     val lastActiveCategoryId: String? = null,
     val sidebar: SidebarConfig = SidebarConfig(),

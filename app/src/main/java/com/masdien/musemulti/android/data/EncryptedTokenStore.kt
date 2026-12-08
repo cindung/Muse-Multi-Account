@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.io.IOException
+import java.security.GeneralSecurityException
 
 data class DriveSecrets(
-    val fileId: String = MuseConstants.DEFAULT_BRIDGE_FILE_ID,
+    val fileId: String = "",
     val clientId: String = "",
     val clientSecret: String = "",
     val refreshToken: String = "",
@@ -16,17 +18,32 @@ data class DriveSecrets(
 )
 
 class EncryptedTokenStore(context: Context) {
-    private val prefs: SharedPreferences = run {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "muse_drive_secrets_v1",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
+    private val prefs: SharedPreferences = createEncryptedPrefs(context)
+
+    private fun createEncryptedPrefs(context: Context): SharedPreferences {
+        fun build(): SharedPreferences {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                PREFS_FILE_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        }
+
+        return try {
+            build()
+        } catch (err: Exception) {
+            if (err is GeneralSecurityException || err is IOException) {
+                runCatching { context.deleteSharedPreferences(PREFS_FILE_NAME) }
+                build()
+            } else {
+                throw err
+            }
+        }
     }
 
     init {
@@ -39,7 +56,7 @@ class EncryptedTokenStore(context: Context) {
     fun load(): DriveSecrets {
         val storedFileId = prefs.getString("file_id", "").orEmpty().trim()
         return DriveSecrets(
-            fileId = storedFileId.ifEmpty { MuseConstants.DEFAULT_BRIDGE_FILE_ID },
+            fileId = storedFileId,
             clientId = prefs.getString("client_id", "").orEmpty(),
             clientSecret = prefs.getString("client_secret", "").orEmpty(),
             refreshToken = prefs.getString("refresh_token", "").orEmpty(),
@@ -50,7 +67,7 @@ class EncryptedTokenStore(context: Context) {
     }
 
     fun save(secrets: DriveSecrets) {
-        val cleanFileId = secrets.fileId.trim().ifEmpty { MuseConstants.DEFAULT_BRIDGE_FILE_ID }
+        val cleanFileId = secrets.fileId.trim()
         prefs.edit()
             .putString("file_id", cleanFileId)
             .putString("client_id", secrets.clientId)
@@ -76,5 +93,9 @@ class EncryptedTokenStore(context: Context) {
 
     fun clearAll() {
         prefs.edit().clear().apply()
+    }
+
+    companion object {
+        private const val PREFS_FILE_NAME = "muse_drive_secrets_v1"
     }
 }

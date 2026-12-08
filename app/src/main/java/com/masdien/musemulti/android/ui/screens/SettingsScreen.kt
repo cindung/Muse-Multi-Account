@@ -90,12 +90,19 @@ fun SettingsScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         val rawText = runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                val bytes = input.readBytes()
-                if (bytes.size > MuseConstants.MAX_CONFIG_BACKUP_BYTES) {
-                    backupFeedback = "Ukuran file backup melebihi 256 KB."
-                    return@rememberLauncherForActivityResult
+                val maxBytes = MuseConstants.MAX_CONFIG_BACKUP_BYTES
+                val buffer = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    if (out.size() + read > maxBytes) {
+                        backupFeedback = "Ukuran file backup melebihi 256 KB."
+                        return@rememberLauncherForActivityResult
+                    }
+                    out.write(buffer, 0, read)
                 }
-                String(bytes, Charsets.UTF_8)
+                String(out.toByteArray(), Charsets.UTF_8)
             }
         }.getOrNull() ?: return@rememberLauncherForActivityResult
 
@@ -351,7 +358,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        text = "Kredensial OAuth Google Drive dienkripsi memakai Android Keystore AES-256-GCM. Aplikasi tidak menyuntikkan script, tidak membaca cookies autentikasi, dan hanya mengizinkan navigasi HTTPS.",
+                        text = "Kredensial OAuth Google Drive dienkripsi memakai Android Keystore AES-256-GCM. Aplikasi tidak menyuntikkan script, tidak membaca cookies autentikasi, hanya mengizinkan navigasi HTTPS, dan memverifikasi SHA-256 pada pembaruan APK.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

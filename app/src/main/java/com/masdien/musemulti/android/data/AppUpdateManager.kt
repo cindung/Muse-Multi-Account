@@ -2,7 +2,11 @@ package com.masdien.musemulti.android.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -15,6 +19,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class UpdateReleaseInfo(
@@ -24,6 +29,8 @@ data class UpdateReleaseInfo(
     val apkDownloadUrl: String?,
     val htmlUrl: String,
     val apkSizeBytes: Long = 0L,
+    val expectedSha256: String? = null,
+    val sha256AssetUrl: String? = null,
 )
 
 sealed interface AppUpdateState {
@@ -47,6 +54,7 @@ private data class GitHubAssetDto(
     val name: String = "",
     @SerialName("browser_download_url") val browserDownloadUrl: String = "",
     val size: Long = 0L,
+    val digest: String? = null,
 )
 
 @Serializable
@@ -66,6 +74,8 @@ private data class UpdateCheckCacheDto(
     val apkDownloadUrl: String? = null,
     val htmlUrl: String = "",
     val apkSizeBytes: Long = 0L,
+    val expectedSha256: String? = null,
+    val sha256AssetUrl: String? = null,
 )
 
 sealed interface UpdateCheckResult {
@@ -92,9 +102,30 @@ class AppUpdateManager(private val cacheDir: File) {
         .followSslRedirects(true)
         .build()
 
-    fun findCachedApk(version: String): File? {
+    fun findCachedApk(
+        version: String,
+        expectedSizeBytes: Long = 0L,
+        expectedSha256: String? = null,
+    ): File? {
         val target = File(updatesDir, apkFileNameForVersion(version))
-        return target.takeIf { it.isFile && hasValidApkMagic(it) }
+        if (!target.isFile) return null
+        if (!hasValidApkMagic(target)) {
+            target.delete()
+            return null
+        }
+        if (expectedSizeBytes > 0L && target.length() != expectedSizeBytes) {
+            target.delete()
+            return null
+        }
+        val cleanHash = parseSha256Hex(expectedSha256)
+        if (cleanHash != null) {
+            val actualHash = runCatching { computeSha256(target) }.getOrNull()
+            if (!cleanHash.equals(actualHash, ignoreCase = true)) {
+                target.delete()
+                return null
+            }
+        }
+        return target
     }
 
     suspend fun checkLatestRelease(currentVersion: String, force: Boolean): UpdateCheckResult =
@@ -137,6 +168,8 @@ class AppUpdateManager(private val cacheDir: File) {
                         apkDownloadUrl = info.apkDownloadUrl,
                         htmlUrl = info.htmlUrl,
                         apkSizeBytes = info.apkSizeBytes,
+                        expectedSha256 = info.expectedSha256,
+                        sha256AssetUrl = info.sha256AssetUrl,
                     ),
                 )
 
@@ -148,8 +181,33 @@ class AppUpdateManager(private val cacheDir: File) {
             }
         }
 
+    private fun fetchSha256FromUrl(url: String, currentVersion: String): String? {
+        if (!isAllowedDownloadUrl(url)) return null
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept-Encoding", "identity")
+            .header("User-Agent", "Muse-Android/$currentVersion")
+            .build()
+        return runCatching {
+            downloadClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                if (!isAllowedHost(res.request.url.scheme, res.request.url.host)) return@use null
+                val body = res.body ?: return@use null
+                val contentLen = body.contentLength()
+                if (contentLen > 4096L) return@use null
+                val rawText = body.byteStream().use { input ->
+                    val buf = ByteArray(1024)
+                    val n = input.read(buf)
+                    if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8)
+                }
+                parseSha256Hex(rawText)
+            }
+        }.getOrNull()
+    }
+
     suspend fun downloadApk(
         info: UpdateReleaseInfo,
+        verifyPackage: ((File) -> Unit)? = null,
         onProgress: (pct: Int, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val url = info.apkDownloadUrl?.takeIf { isAllowedDownloadUrl(it) }
@@ -166,13 +224,16 @@ class AppUpdateManager(private val cacheDir: File) {
         val partFile = File(updatesDir, "$apkName.part")
         val finalFile = File(updatesDir, apkName)
 
+        val expectedSha256 = parseSha256Hex(info.expectedSha256)
+            ?: info.sha256AssetUrl?.let { fetchSha256FromUrl(it, info.version) }
+
         val req = Request.Builder()
             .url(url)
             .header("Accept-Encoding", "identity")
             .header("User-Agent", "Muse-Android")
             .build()
 
-        downloadClient.newCall(req).execute().use { res ->
+        val actualSha256: String = downloadClient.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
                 throw IllegalStateException("Gagal mengunduh APK (HTTP ${res.code}).")
             }
@@ -185,6 +246,7 @@ class AppUpdateManager(private val cacheDir: File) {
             val total = contentLen.takeIf { it > 0L } ?: info.apkSizeBytes.coerceAtLeast(0L)
             var downloaded = 0L
             var lastReportedPct = -1
+            val digest = MessageDigest.getInstance("SHA-256")
 
             body.byteStream().use { input ->
                 FileOutputStream(partFile).use { out ->
@@ -193,6 +255,7 @@ class AppUpdateManager(private val cacheDir: File) {
                         val read = input.read(buf)
                         if (read == -1) break
                         if (read == 0) continue
+                        digest.update(buf, 0, read)
                         out.write(buf, 0, read)
                         downloaded += read
                         val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
@@ -212,6 +275,21 @@ class AppUpdateManager(private val cacheDir: File) {
             if (total > 0L && downloaded != total) {
                 partFile.delete()
                 throw IllegalStateException("Ukuran file unduhan tidak lengkap ($downloaded/$total byte).")
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        if (expectedSha256 != null && !expectedSha256.equals(actualSha256, ignoreCase = true)) {
+            partFile.delete()
+            throw SecurityException("Sidik jari SHA-256 APK tidak cocok — file mungkin rusak atau diubah.")
+        }
+
+        if (verifyPackage != null) {
+            try {
+                verifyPackage(partFile)
+            } catch (err: Throwable) {
+                partFile.delete()
+                throw err
             }
         }
 
@@ -304,6 +382,106 @@ class AppUpdateManager(private val cacheDir: File) {
             return isAllowedHost(parsed.scheme.orEmpty(), parsed.host.orEmpty())
         }
 
+        fun parseSha256Hex(raw: String?): String? {
+            val s = raw?.trim().orEmpty()
+            if (s.isEmpty()) return null
+            val m = Regex("(?i)(?:sha-?256\\s*[:=]?\\s*)?\\b([0-9a-f]{64})\\b").find(s) ?: return null
+            return m.groupValues[1].lowercase()
+        }
+
+        fun extractSha256FromReleaseBody(body: String): String? {
+            if (body.isBlank()) return null
+            val m = Regex("(?i)sha-?256\\s*[:=]\\s*([0-9a-f]{64})\\b").find(body) ?: return null
+            return m.groupValues[1].lowercase()
+        }
+
+        fun computeSha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n == -1) break
+                    if (n > 0) digest.update(buf, 0, n)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        private fun getArchivePackageInfo(pm: PackageManager, apkFile: File): PackageInfo? {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+            }
+        }
+
+        private fun getInstalledPackageInfo(pm: PackageManager, packageName: String): PackageInfo? {
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(
+                        packageName,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                    )
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+                }
+            }.getOrNull()
+        }
+
+        private fun extractCertSha256Digests(info: PackageInfo): Set<String> {
+            val out = LinkedHashSet<String>()
+            val sigBytesList: List<ByteArray> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = info.signingInfo
+                val modern = signingInfo?.apkContentsSigners?.map { it.toByteArray() }
+                    ?: signingInfo?.signingCertificateHistory?.map { it.toByteArray() }
+                modern ?: @Suppress("DEPRECATION") info.signatures?.map { it.toByteArray() }.orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                info.signatures?.map { it.toByteArray() }.orEmpty()
+            }
+            for (raw in sigBytesList) {
+                val hex = MessageDigest.getInstance("SHA-256")
+                    .digest(raw)
+                    .joinToString("") { "%02x".format(it) }
+                out.add(hex)
+            }
+            return out
+        }
+
+        fun verifyApkArchive(context: Context, apkFile: File) {
+            val pm = context.packageManager
+            val archiveInfo = getArchivePackageInfo(pm, apkFile)
+                ?: throw IllegalStateException("File APK rusak atau manifest paket tidak dapat dibaca.")
+            if (archiveInfo.packageName != context.packageName) {
+                throw SecurityException("ID paket APK (${archiveInfo.packageName}) tidak cocok.")
+            }
+            val installedInfo = getInstalledPackageInfo(pm, context.packageName)
+            if (installedInfo != null) {
+                val archiveVer = PackageInfoCompat.getLongVersionCode(archiveInfo)
+                val installedVer = PackageInfoCompat.getLongVersionCode(installedInfo)
+                if (archiveVer < installedVer) {
+                    throw SecurityException("Versi APK ($archiveVer) lebih rendah daripada aplikasi terpasang ($installedVer).")
+                }
+                val archiveCerts = extractCertSha256Digests(archiveInfo)
+                val installedCerts = extractCertSha256Digests(installedInfo)
+                if (archiveCerts.isNotEmpty() && installedCerts.isNotEmpty() && archiveCerts.intersect(installedCerts).isEmpty()) {
+                    throw SecurityException("Tanda tangan APK tidak cocok dengan aplikasi yang terpasang.")
+                }
+            }
+        }
+
         fun parseReleaseJson(rawJson: String): UpdateReleaseInfo? {
             val dto = runCatching {
                 json.decodeFromString<GitHubReleaseDto>(rawJson)
@@ -318,6 +496,13 @@ class AppUpdateManager(private val cacheDir: File) {
                 asset.name.trim().lowercase().endsWith(".apk") &&
                     isAllowedDownloadUrl(asset.browserDownloadUrl)
             }
+            val shaAsset = dto.assets.firstOrNull { asset ->
+                asset.name.trim().lowercase().endsWith(".sha256") &&
+                    isAllowedDownloadUrl(asset.browserDownloadUrl)
+            }
+
+            val expectedSha256 = parseSha256Hex(apkAsset?.digest)
+                ?: extractSha256FromReleaseBody(dto.body)
 
             val htmlUrl = dto.htmlUrl.trim().takeIf { isAllowedDownloadUrl(it) }
                 ?: "https://github.com/$GITHUB_REPO/releases"
@@ -329,6 +514,8 @@ class AppUpdateManager(private val cacheDir: File) {
                 apkDownloadUrl = apkAsset?.browserDownloadUrl?.trim(),
                 htmlUrl = htmlUrl,
                 apkSizeBytes = apkAsset?.size ?: 0L,
+                expectedSha256 = expectedSha256,
+                sha256AssetUrl = shaAsset?.browserDownloadUrl?.trim(),
             )
         }
 

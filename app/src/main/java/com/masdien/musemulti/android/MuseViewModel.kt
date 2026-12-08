@@ -34,14 +34,14 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 enum class AppDestination {
-    DISCUSSION,
     ACCOUNTS,
     MUSE,
+    DISCUSSION,
     SETTINGS,
 }
 
 data class MuseUiState(
-    val destination: AppDestination = AppDestination.DISCUSSION,
+    val destination: AppDestination = AppDestination.ACCOUNTS,
     val accounts: List<AccountItem> = emptyList(),
     val config: AppConfig = AppConfig(),
     val activeSlotId: String? = null,
@@ -296,7 +296,17 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
                 is UpdateCheckResult.NotDue -> Unit
                 is UpdateCheckResult.UpdateAvailable -> {
                     lastAvailableUpdate = res.info
-                    val cachedApk = updateManager.findCachedApk(res.info.version)
+                    val cachedApk = updateManager.findCachedApk(
+                        version = res.info.version,
+                        expectedSizeBytes = res.info.apkSizeBytes,
+                        expectedSha256 = res.info.expectedSha256,
+                    )?.takeIf { file ->
+                        val ok = runCatching {
+                            AppUpdateManager.verifyApkArchive(getApplication(), file)
+                        }.isSuccess
+                        if (!ok) runCatching { file.delete() }
+                        ok
+                    }
                     if (cachedApk != null) {
                         _uiState.update {
                             it.copy(updateState = AppUpdateState.ReadyToInstall(res.info, cachedApk.absolutePath))
@@ -339,7 +349,12 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             runCatching {
-                updateManager.downloadApk(info) { pct, downloaded, total ->
+                updateManager.downloadApk(
+                    info = info,
+                    verifyPackage = { file ->
+                        AppUpdateManager.verifyApkArchive(getApplication(), file)
+                    },
+                ) { pct, downloaded, total ->
                     _uiState.update { st ->
                         st.copy(
                             updateState = AppUpdateState.Downloading(

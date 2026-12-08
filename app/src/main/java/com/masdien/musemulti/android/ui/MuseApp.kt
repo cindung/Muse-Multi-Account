@@ -110,30 +110,6 @@ internal fun MuseBottomBar(
 ) {
     NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         NavigationBarItem(
-            selected = current == AppDestination.DISCUSSION,
-            onClick = { onSelect(AppDestination.DISCUSSION) },
-            icon = {
-                BadgedBox(
-                    badge = {
-                        if (unreadDiscussion > 0) {
-                            Badge {
-                                Text(if (unreadDiscussion > 99) "99+" else unreadDiscussion.toString())
-                            }
-                        }
-                    },
-                ) {
-                    Icon(Icons.Rounded.Forum, contentDescription = "Ruang Diskusi")
-                }
-            },
-            label = { Text("Diskusi") },
-        )
-        NavigationBarItem(
-            selected = current == AppDestination.MUSE,
-            onClick = { onSelect(AppDestination.MUSE) },
-            icon = { Icon(Icons.Rounded.Public, contentDescription = "Workspace Muse") },
-            label = { Text("Muse") },
-        )
-        NavigationBarItem(
             selected = current == AppDestination.ACCOUNTS,
             onClick = { onSelect(AppDestination.ACCOUNTS) },
             icon = {
@@ -153,6 +129,30 @@ internal fun MuseBottomBar(
                 }
             },
             label = { Text("Akun") },
+        )
+        NavigationBarItem(
+            selected = current == AppDestination.MUSE,
+            onClick = { onSelect(AppDestination.MUSE) },
+            icon = { Icon(Icons.Rounded.Public, contentDescription = "Workspace Muse") },
+            label = { Text("Muse") },
+        )
+        NavigationBarItem(
+            selected = current == AppDestination.DISCUSSION,
+            onClick = { onSelect(AppDestination.DISCUSSION) },
+            icon = {
+                BadgedBox(
+                    badge = {
+                        if (unreadDiscussion > 0) {
+                            Badge {
+                                Text(if (unreadDiscussion > 99) "99+" else unreadDiscussion.toString())
+                            }
+                        }
+                    },
+                ) {
+                    Icon(Icons.Rounded.Forum, contentDescription = "Ruang Diskusi")
+                }
+            },
+            label = { Text("Diskusi") },
         )
         NavigationBarItem(
             selected = current == AppDestination.SETTINGS,
@@ -177,30 +177,6 @@ private fun MuseNavRail(
 ) {
     NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         NavigationRailItem(
-            selected = current == AppDestination.DISCUSSION,
-            onClick = { onSelect(AppDestination.DISCUSSION) },
-            icon = {
-                BadgedBox(
-                    badge = {
-                        if (unreadDiscussion > 0) {
-                            Badge {
-                                Text(if (unreadDiscussion > 99) "99+" else unreadDiscussion.toString())
-                            }
-                        }
-                    },
-                ) {
-                    Icon(Icons.Rounded.Forum, contentDescription = "Ruang Diskusi")
-                }
-            },
-            label = { Text("Diskusi") },
-        )
-        NavigationRailItem(
-            selected = current == AppDestination.MUSE,
-            onClick = { onSelect(AppDestination.MUSE) },
-            icon = { Icon(Icons.Rounded.Public, contentDescription = "Workspace Muse") },
-            label = { Text("Muse") },
-        )
-        NavigationRailItem(
             selected = current == AppDestination.ACCOUNTS,
             onClick = { onSelect(AppDestination.ACCOUNTS) },
             icon = {
@@ -220,6 +196,30 @@ private fun MuseNavRail(
                 }
             },
             label = { Text("Akun") },
+        )
+        NavigationRailItem(
+            selected = current == AppDestination.MUSE,
+            onClick = { onSelect(AppDestination.MUSE) },
+            icon = { Icon(Icons.Rounded.Public, contentDescription = "Workspace Muse") },
+            label = { Text("Muse") },
+        )
+        NavigationRailItem(
+            selected = current == AppDestination.DISCUSSION,
+            onClick = { onSelect(AppDestination.DISCUSSION) },
+            icon = {
+                BadgedBox(
+                    badge = {
+                        if (unreadDiscussion > 0) {
+                            Badge {
+                                Text(if (unreadDiscussion > 99) "99+" else unreadDiscussion.toString())
+                            }
+                        }
+                    },
+                ) {
+                    Icon(Icons.Rounded.Forum, contentDescription = "Ruang Diskusi")
+                }
+            },
+            label = { Text("Diskusi") },
         )
         NavigationRailItem(
             selected = current == AppDestination.SETTINGS,
