@@ -156,9 +156,22 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addAccount(name: String, email: String, note: String, colorIndex: Int) {
+    fun showMessage(message: String) {
+        _snackbarEvents.tryEmit(message)
+    }
+
+    fun addAccount(
+        name: String,
+        email: String,
+        note: String,
+        colorIndex: Int,
+        categoryIds: List<String> = emptyList(),
+    ) {
         val res = store.addAccount(name, email, note, colorIndex)
         res.onSuccess { created ->
+            for (catId in categoryIds) {
+                store.setAccountCategory(created.slotId, catId, true)
+            }
             refreshStoreState()
             _uiState.update { it.copy(activeSlotId = created.slotId) }
             _snackbarEvents.tryEmit("Akun ${created.name} ditambahkan (${created.slotId}).")

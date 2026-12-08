@@ -212,4 +212,28 @@ class ConfigStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun addAccountAndAssignInitialCategoryAppearsInFilteredCategory() {
+        val dir = Files.createTempDirectory("muse-android-addcat-").toFile()
+        try {
+            val store = ConfigStore(dir)
+            val cat = store.createCategory("Produksi")!!
+            val created = store.addAccount("Navya", email = "n@x.id", note = "Top-up", colorIndex = 3).getOrThrow()
+            assertTrue(store.setAccountCategory(created.slotId, cat.id, true))
+
+            val filtered = ConfigStore.orderedAccounts(store.loadAccounts(), store.getConfig(), cat.id)
+            assertEquals(listOf(created.slotId), filtered.map { it.slotId })
+
+            // Fill remaining 9 slots then verify clear 10-slot limit message
+            repeat(9) { idx ->
+                assertTrue(store.addAccount("Extra$idx").isSuccess)
+            }
+            val eleventh = store.addAccount("Ke-11")
+            assertTrue(eleventh.isFailure)
+            assertTrue(eleventh.exceptionOrNull()?.message.orEmpty().contains("Maksimal 10 akun Muse"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

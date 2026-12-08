@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,7 +87,10 @@ fun AccountsScreen(
     vm: MuseViewModel,
     state: MuseUiState,
 ) {
-    var editingAccount by remember { mutableStateOf<AccountItem?>(null) }
+    var editingSlotId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingAccount = remember(editingSlotId, state.accounts) {
+        editingSlotId?.let { id -> state.accounts.firstOrNull { it.slotId == id } }
+    }
     var showAccountSheet by rememberSaveable { mutableStateOf(false) }
     var showCategoryManager by rememberSaveable { mutableStateOf(false) }
     var reorderMode by rememberSaveable { mutableStateOf(false) }
@@ -133,11 +138,17 @@ fun AccountsScreen(
             )
         },
         floatingActionButton = {
-            if (!reorderMode && state.accounts.size < MuseConstants.SLOTS.size) {
+            if (!reorderMode) {
                 FloatingActionButton(
                     onClick = {
-                        editingAccount = null
-                        showAccountSheet = true
+                        if (state.accounts.size >= MuseConstants.SLOTS.size) {
+                            vm.showMessage(
+                                "Maksimal ${MuseConstants.SLOTS.size} akun Muse sudah terpakai. Hapus salah satu akun dulu untuk menambah baru.",
+                            )
+                        } else {
+                            editingSlotId = null
+                            showAccountSheet = true
+                        }
                     },
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "Tambah akun Muse")
@@ -251,7 +262,7 @@ fun AccountsScreen(
                             onOpen = { vm.openAccountInMuse(acc.slotId) },
                             onToggleExpand = { vm.toggleAccountExpanded(acc.slotId) },
                             onEdit = {
-                                editingAccount = acc
+                                editingSlotId = acc.slotId
                                 showAccountSheet = true
                             },
                             onDelete = { deletingAccount = acc },
@@ -271,16 +282,37 @@ fun AccountsScreen(
     }
 
     if (showAccountSheet) {
-        ModalBottomSheet(onDismissRequest = { showAccountSheet = false }) {
+        val accountSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val initialCats = remember(editingAccount, selectedCat, state.config.categories) {
+            if (editingAccount == null) {
+                listOfNotNull(selectedCat)
+            } else {
+                state.config.categories.filter { editingAccount.slotId in it.accountIds }.map { it.id }
+            }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showAccountSheet = false },
+            sheetState = accountSheetState,
+        ) {
             AccountFormSheet(
                 initial = editingAccount,
+                categories = orderedCategories.map { it.first },
+                initialCategoryIds = initialCats,
                 onCancel = { showAccountSheet = false },
-                onSubmit = { name, email, note, colorIdx ->
+                onSubmit = { name, email, note, colorIdx, pickedCatIds ->
                     val target = editingAccount
                     if (target == null) {
-                        vm.addAccount(name, email, note, colorIdx)
+                        vm.addAccount(name, email, note, colorIdx, pickedCatIds)
                     } else {
                         vm.updateAccount(target.slotId, name, email, note, colorIdx)
+                        val pickedSet = pickedCatIds.toSet()
+                        for (cat in state.config.categories) {
+                            val shouldBeMember = cat.id in pickedSet
+                            val currentlyMember = target.slotId in cat.accountIds
+                            if (shouldBeMember != currentlyMember) {
+                                vm.toggleAccountInCategory(target.slotId, cat.id, shouldBeMember)
+                            }
+                        }
                     }
                     showAccountSheet = false
                 },
@@ -289,7 +321,11 @@ fun AccountsScreen(
     }
 
     if (showCategoryManager) {
-        ModalBottomSheet(onDismissRequest = { showCategoryManager = false }) {
+        val categorySheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showCategoryManager = false },
+            sheetState = categorySheetState,
+        ) {
             CategoryManagerSheet(
                 categoriesFlat = orderedCategories,
                 allCategories = state.config.categories,
@@ -827,18 +863,26 @@ internal fun AccountListRow(
 @Composable
 private fun AccountFormSheet(
     initial: AccountItem?,
+    categories: List<CategoryItem>,
+    initialCategoryIds: List<String>,
     onCancel: () -> Unit,
-    onSubmit: (String, String, String, Int) -> Unit,
+    onSubmit: (String, String, String, Int, List<String>) -> Unit,
 ) {
-    var name by rememberSaveable { mutableStateOf(initial?.name.orEmpty()) }
-    var email by rememberSaveable { mutableStateOf(initial?.email.orEmpty()) }
-    var note by rememberSaveable { mutableStateOf(initial?.note.orEmpty()) }
-    var colorIdx by rememberSaveable { mutableIntStateOf(initial?.colorIndex ?: 0) }
+    val formKey = initial?.slotId ?: "__new__"
+    var name by rememberSaveable(formKey) { mutableStateOf(initial?.name.orEmpty()) }
+    var email by rememberSaveable(formKey) { mutableStateOf(initial?.email.orEmpty()) }
+    var note by rememberSaveable(formKey) { mutableStateOf(initial?.note.orEmpty()) }
+    var colorIdx by rememberSaveable(formKey) { mutableIntStateOf(initial?.colorIndex ?: 0) }
+    var selectedCatIds by remember(formKey, initialCategoryIds) {
+        mutableStateOf(initialCategoryIds.toSet())
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -869,7 +913,10 @@ private fun AccountFormSheet(
         )
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Warna:", style = MaterialTheme.typography.labelLarge)
@@ -877,7 +924,7 @@ private fun AccountFormSheet(
                 val selected = colorIdx == idx
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .clickable { colorIdx = idx },
                     contentAlignment = Alignment.Center,
@@ -909,6 +956,33 @@ private fun AccountFormSheet(
             }
         }
 
+        if (categories.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Kategori (opsional):", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (cat in categories) {
+                        val isMember = cat.id in selectedCatIds
+                        FilterChip(
+                            selected = isMember,
+                            onClick = {
+                                selectedCatIds = if (isMember) {
+                                    selectedCatIds - cat.id
+                                } else {
+                                    selectedCatIds + cat.id
+                                }
+                            },
+                            label = { Text(cat.name) },
+                        )
+                    }
+                }
+            }
+        }
+
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -920,7 +994,10 @@ private fun AccountFormSheet(
                 Text("Batal")
             }
             Button(
-                onClick = { onSubmit(name, email, note, colorIdx) },
+                onClick = {
+                    val orderedPicked = categories.map { it.id }.filter { it in selectedCatIds }
+                    onSubmit(name, email, note, colorIdx, orderedPicked)
+                },
                 enabled = name.isNotBlank(),
                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
             ) {
