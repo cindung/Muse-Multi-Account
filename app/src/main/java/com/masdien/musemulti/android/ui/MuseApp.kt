@@ -95,7 +95,7 @@ fun MuseApp(
 }
 
 @Composable
-private fun MuseBottomBar(
+internal fun MuseBottomBar(
     current: AppDestination,
     unreadDiscussion: Int,
     accountCount: Int,

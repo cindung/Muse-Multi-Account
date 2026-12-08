@@ -439,7 +439,7 @@ fun DiscussionScreen(
 }
 
 @Composable
-private fun SocketStatusPill(status: SocketStatus, connected: Boolean) {
+internal fun SocketStatusPill(status: SocketStatus, connected: Boolean) {
     val dotColor = when {
         !connected -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
         status == SocketStatus.CONNECTED -> SemanticSuccess
@@ -469,7 +469,7 @@ private fun SocketStatusPill(status: SocketStatus, connected: Boolean) {
 }
 
 @Composable
-private fun SlackOnboardingView(
+internal fun SlackOnboardingView(
     connecting: Boolean,
     onCopyManifest: () -> Unit,
     onOpenSlackApps: () -> Unit,
@@ -554,7 +554,7 @@ private fun SlackOnboardingView(
 }
 
 @Composable
-private fun SlackMessageBubble(
+internal fun SlackMessageBubble(
     message: SlackMessage,
     onTapSender: () -> Unit,
     onToggleCheck: () -> Unit,

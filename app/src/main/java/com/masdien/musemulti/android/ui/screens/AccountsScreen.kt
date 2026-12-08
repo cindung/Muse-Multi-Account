@@ -300,7 +300,7 @@ fun AccountsScreen(
 }
 
 @Composable
-private fun MetricReadout(label: String, value: String) {
+internal fun MetricReadout(label: String, value: String) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -319,7 +319,7 @@ private fun MetricReadout(label: String, value: String) {
 }
 
 @Composable
-private fun AccountListRow(
+internal fun AccountListRow(
     account: AccountItem,
     categories: List<CategoryItem>,
     isActive: Boolean,
