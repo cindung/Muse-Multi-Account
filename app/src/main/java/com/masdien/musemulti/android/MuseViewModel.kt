@@ -20,6 +20,7 @@ import com.masdien.musemulti.android.data.DrivePublicConfig
 import com.masdien.musemulti.android.data.EncryptedTokenStore
 import com.masdien.musemulti.android.data.UpdateCheckResult
 import com.masdien.musemulti.android.data.UpdateReleaseInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -52,6 +53,7 @@ data class MuseUiState(
     val bridge: BridgeSnapshot? = null,
     val discussionLoading: Boolean = false,
     val discussionConnecting: Boolean = false,
+    val pendingOAuthUrl: String = "",
     val discussionSending: Boolean = false,
     val discussionSearchQuery: String = "",
     val discussionFilterMemberId: String? = null,
@@ -68,6 +70,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
 
     private val webViewCache = mutableMapOf<String, WebView>()
     private var pollingJob: Job? = null
+    private var oauthJob: Job? = null
     private var lastSeenCounter: Int = 0
     private var lastAvailableUpdate: UpdateReleaseInfo? = null
 
@@ -447,28 +450,63 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connectGoogleDrive(openExternalUrl: (String) -> Unit) {
+    fun connectGoogleDrive(onAuthUrlReady: (String) -> Unit) {
         if (_uiState.value.discussionConnecting) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(discussionConnecting = true, discussionError = "") }
-            runCatching {
-                driveClient.connectOAuth { authUrl -> openExternalUrl(authUrl) }
-            }.onSuccess { cfg ->
-                _uiState.update { it.copy(discussionConnecting = false, driveConfig = cfg) }
+        oauthJob?.cancel()
+        oauthJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    discussionConnecting = true,
+                    pendingOAuthUrl = "",
+                    discussionError = "",
+                )
+            }
+            try {
+                val cfg = driveClient.connectOAuth { authUrl ->
+                    _uiState.update { it.copy(pendingOAuthUrl = authUrl) }
+                    onAuthUrlReady(authUrl)
+                }
+                _uiState.update {
+                    it.copy(
+                        discussionConnecting = false,
+                        pendingOAuthUrl = "",
+                        driveConfig = cfg,
+                    )
+                }
                 refreshDiscussion(silent = false)
                 startPolling()
                 _snackbarEvents.tryEmit(
                     "Google Drive terhubung (${cfg.email.ifEmpty { "Akun Google" }}).",
                 )
-            }.onFailure { err ->
+            } catch (_: CancellationException) {
                 _uiState.update {
                     it.copy(
                         discussionConnecting = false,
+                        pendingOAuthUrl = "",
+                    )
+                }
+                _snackbarEvents.tryEmit("Login Google dibatalkan.")
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        discussionConnecting = false,
+                        pendingOAuthUrl = "",
                         driveConfig = driveClient.getPublicConfig(),
                         discussionError = err.message ?: "Gagal menghubungkan ke Google Drive.",
                     )
                 }
             }
+        }
+    }
+
+    fun cancelGoogleDriveConnect() {
+        oauthJob?.cancel()
+        oauthJob = null
+        _uiState.update {
+            it.copy(
+                discussionConnecting = false,
+                pendingOAuthUrl = "",
+            )
         }
     }
 
@@ -571,6 +609,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         pollingJob?.cancel()
+        oauthJob?.cancel()
         webViewCache.values.forEach { wv ->
             wv.stopLoading()
             wv.destroy()

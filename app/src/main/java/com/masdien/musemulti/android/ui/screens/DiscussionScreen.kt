@@ -1,5 +1,8 @@
 package com.masdien.musemulti.android.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -220,6 +224,7 @@ fun DiscussionScreen(
                 DriveOnboardingView(
                     config = cfg,
                     connecting = state.discussionConnecting,
+                    pendingAuthUrl = state.pendingOAuthUrl,
                     onPickCredentials = { credLauncher.launch(arrayOf("*/*")) },
                     onSaveManual = vm::saveDriveManualConfig,
                     onConnect = {
@@ -227,6 +232,28 @@ fun DiscussionScreen(
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
                         }
                     },
+                    onConnectIncognito = {
+                        vm.connectGoogleDrive { authUrl ->
+                            copyLinkToClipboard(context, authUrl)
+                            vm.showMessage("Link login disalin! Buka Chrome -> Tab Incognito -> tempel link.")
+                        }
+                    },
+                    onCopyPendingUrl = {
+                        val url = state.pendingOAuthUrl
+                        if (url.isNotEmpty()) {
+                            copyLinkToClipboard(context, url)
+                            vm.showMessage("Link login disalin ulang ke clipboard.")
+                        }
+                    },
+                    onOpenPendingUrl = {
+                        val url = state.pendingOAuthUrl
+                        if (url.isNotEmpty()) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                        }
+                    },
+                    onCancelConnect = vm::cancelGoogleDriveConnect,
                 )
             } else {
                 // Member filter strip with unread counts
@@ -497,6 +524,20 @@ fun DiscussionScreen(
                         Text("Putuskan", color = MaterialTheme.colorScheme.error)
                     }
                 }
+                OutlinedButton(
+                    onClick = {
+                        showConnSheet = false
+                        vm.connectGoogleDrive { authUrl ->
+                            copyLinkToClipboard(context, authUrl)
+                            vm.showMessage("Link login disalin! Buka Chrome -> Tab Incognito -> tempel link.")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Login Ulang via Incognito (Salin Link)")
+                }
                 Spacer(Modifier.height(12.dp))
             }
         }
@@ -529,13 +570,26 @@ internal fun DriveStatusPill(connected: Boolean) {
 private fun DriveOnboardingView(
     config: com.masdien.musemulti.android.data.DrivePublicConfig,
     connecting: Boolean,
+    pendingAuthUrl: String,
     onPickCredentials: () -> Unit,
     onSaveManual: (fileId: String, clientId: String, clientSecret: String) -> Unit,
     onConnect: () -> Unit,
+    onConnectIncognito: () -> Unit,
+    onCopyPendingUrl: () -> Unit,
+    onOpenPendingUrl: () -> Unit,
+    onCancelConnect: () -> Unit,
 ) {
     var fileId by remember(config.fileId) { mutableStateOf(config.fileId) }
     var clientId by remember { mutableStateOf("") }
     var clientSecret by remember { mutableStateOf("") }
+
+    fun saveIfEdited() {
+        if (fileId.trim() != config.fileId || clientId.isNotBlank() || clientSecret.isNotBlank()) {
+            onSaveManual(fileId, clientId, clientSecret)
+        }
+    }
+
+    val canConnect = !connecting && (config.hasClientId || clientId.trim().length >= 10)
 
     Column(
         modifier = Modifier
@@ -600,8 +654,11 @@ private fun DriveOnboardingView(
                 Text("Simpan Konfig")
             }
             Button(
-                onClick = onConnect,
-                enabled = !connecting && (config.hasClientId || clientId.trim().length >= 10),
+                onClick = {
+                    saveIfEdited()
+                    onConnect()
+                },
+                enabled = canConnect,
                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
             ) {
                 if (connecting) {
@@ -613,7 +670,72 @@ private fun DriveOnboardingView(
                 }
             }
         }
+
+        FilledTonalButton(
+            onClick = {
+                saveIfEdited()
+                onConnectIncognito()
+            },
+            enabled = canConnect,
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Salin Link Login (Tab Incognito)")
+        }
+
+        if (connecting && pendingAuthUrl.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Menunggu Login Google (maks 5 menit)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Text(
+                        text = "Buka Chrome → ketuk ⋮ → Tab penyamaran baru (Incognito) → tempel link yang sudah disalin → login akun Google Anda. Setelah berhasil, kembali ke Muse.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Button(
+                            onClick = onCopyPendingUrl,
+                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
+                        ) {
+                            Text("Salin Link Lagi", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenPendingUrl,
+                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
+                        ) {
+                            Text("Buka Browser", maxLines = 1)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onCancelConnect,
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 44.dp),
+                    ) {
+                        Text("Batal", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
     }
+}
+
+private fun copyLinkToClipboard(context: Context, url: String) {
+    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cb.setPrimaryClip(ClipData.newPlainText("Google OAuth Login", url))
 }
 
 @Composable

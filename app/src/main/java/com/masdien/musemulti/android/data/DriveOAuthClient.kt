@@ -1,6 +1,9 @@
 package com.masdien.musemulti.android.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -167,9 +170,9 @@ class DriveOAuthClient(
             }
 
             val deadlineMs = System.currentTimeMillis() + OAUTH_TIMEOUT_MS
-            server.soTimeout = 10_000
+            server.soTimeout = 1_500
 
-            while (System.currentTimeMillis() < deadlineMs) {
+            while (System.currentTimeMillis() < deadlineMs && currentCoroutineContext().isActive) {
                 val client = try {
                     server.accept()
                 } catch (_: SocketTimeoutException) {
@@ -242,7 +245,10 @@ class DriveOAuthClient(
                 }
             }
 
-            throw DriveApiException("Waktu login Google habis (3 menit). Silakan coba lagi.")
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("Login Google dibatalkan.")
+            }
+            throw DriveApiException("Waktu login Google habis (5 menit). Silakan coba lagi.")
         }
     }
 
@@ -469,7 +475,7 @@ class DriveOAuthClient(
         private const val GOOGLE_DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
         private const val GOOGLE_DRIVE_SCOPES =
             "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email"
-        private const val OAUTH_TIMEOUT_MS = 180_000L
+        private const val OAUTH_TIMEOUT_MS = 300_000L
 
         private fun base64Url(bytes: ByteArray): String =
             Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
