@@ -1,12 +1,12 @@
 package com.masdien.musemulti.android.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,17 +31,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AddReaction
-import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -77,22 +74,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.masdien.musemulti.android.MuseUiState
 import com.masdien.musemulti.android.MuseViewModel
+import com.masdien.musemulti.android.data.BridgeMessage
+import com.masdien.musemulti.android.data.DriveBridgeProtocol
 import com.masdien.musemulti.android.data.MuseConstants
-import com.masdien.musemulti.android.data.SlackMessage
-import com.masdien.musemulti.android.data.SlackReaction
-import com.masdien.musemulti.android.data.SlackSender
-import com.masdien.musemulti.android.data.SocketStatus
-import com.masdien.musemulti.android.ui.theme.MuseMultiAccountTheme
+import com.masdien.musemulti.android.data.TeamMember
 import com.masdien.musemulti.android.ui.theme.SemanticSuccess
-import com.masdien.musemulti.android.ui.theme.SemanticWarning
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,29 +92,44 @@ fun DiscussionScreen(
     val context = LocalContext.current
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showConnSheet by rememberSaveable { mutableStateOf(false) }
-    var showChannelMenu by remember { mutableStateOf(false) }
     var composerText by rememberSaveable { mutableStateOf("") }
-    var tagOwner by rememberSaveable { mutableStateOf(true) }
+    var selectedTo by rememberSaveable { mutableStateOf("semua") }
+    var selectedKind by rememberSaveable { mutableStateOf("pengumuman") }
+    var showToMenu by remember { mutableStateOf(false) }
+    var showKindMenu by remember { mutableStateOf(false) }
 
-    val cfg = state.slackConfig
+    val cfg = state.driveConfig
+    val snapshot = state.bridge
     val listState = rememberLazyListState()
 
-    val filteredMessages = remember(state.slackMessages, state.slackSearchQuery) {
-        val q = state.slackSearchQuery.trim().lowercase()
-        if (q.isEmpty()) {
-            state.slackMessages
-        } else {
-            state.slackMessages.filter { m ->
-                m.text.lowercase().contains(q) ||
-                    m.sender.name.lowercase().contains(q) ||
-                    m.sender.role.lowercase().contains(q)
-            }
+    val credLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val bytes = input.readBytes()
+                if (bytes.size > 256 * 1024) throw IllegalArgumentException("File credentials.json terlalu besar.")
+                String(bytes, Charsets.UTF_8)
+            } ?: throw IllegalStateException("Tidak dapat membaca file.")
+        }.onSuccess { rawText ->
+            vm.importDriveCredentialsJson(rawText)
         }
     }
 
-    LaunchedEffect(filteredMessages.size, state.activeChannelId) {
+    val allMessages = snapshot?.messages.orEmpty()
+    val filteredMessages = remember(allMessages, state.discussionSearchQuery, state.discussionFilterMemberId) {
+        val q = state.discussionSearchQuery.trim()
+        val fMember = state.discussionFilterMemberId
+        allMessages.filter { m ->
+            val memberMatch = fMember == null || m.from == fMember || m.to == fMember
+            memberMatch && DriveBridgeProtocol.matchesSearchQuery(m, q)
+        }
+    }
+
+    LaunchedEffect(filteredMessages.lastOrNull()?.seq) {
         if (filteredMessages.isNotEmpty()) {
-            listState.scrollToItem(filteredMessages.lastIndex)
+            listState.animateScrollToItem(filteredMessages.lastIndex)
         }
     }
 
@@ -142,55 +146,21 @@ fun DiscussionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = "Ruang Diskusi",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                            )
-                            SocketStatusPill(status = cfg.socketStatus, connected = cfg.connected)
+                            Text("Ruang Diskusi", style = MaterialTheme.typography.titleMedium)
+                            DriveStatusPill(connected = cfg.connected)
                         }
                         if (cfg.connected) {
-                            val activeCh = state.slackChannels.firstOrNull { it.id == state.activeChannelId }
-                            Box {
-                                Row(
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 32.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable(enabled = state.slackChannels.isNotEmpty()) {
-                                            showChannelMenu = true
-                                        }
-                                        .padding(end = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = if (activeCh != null) "#${activeCh.name}" else "Memuat channel…",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Icon(
-                                        Icons.Rounded.ArrowDropDown,
-                                        contentDescription = "Pilih channel",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = showChannelMenu,
-                                    onDismissRequest = { showChannelMenu = false },
-                                ) {
-                                    for (ch in state.slackChannels) {
-                                        DropdownMenuItem(
-                                            text = { Text("${if (ch.isPrivate) "[Privat] " else "#"}${ch.name}") },
-                                            onClick = {
-                                                showChannelMenu = false
-                                                vm.selectSlackChannel(ch.id)
-                                            },
-                                        )
-                                    }
-                                }
+                            val sub = buildString {
+                                append(cfg.email.ifBlank { "Google Drive BRIDGE.json" })
+                                snapshot?.let { append(" · #${it.counter}") }
                             }
+                            Text(
+                                text = sub,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 },
@@ -198,18 +168,18 @@ fun DiscussionScreen(
                     if (cfg.connected) {
                         IconButton(onClick = {
                             showSearch = !showSearch
-                            if (!showSearch) vm.setSlackSearchQuery("")
+                            if (!showSearch) vm.setDiscussionSearchQuery("")
                         }) {
                             Icon(Icons.Rounded.Search, contentDescription = "Cari pesan")
                         }
                         IconButton(
-                            onClick = { vm.loadSlackChannelsAndMessages() },
-                            enabled = !state.slackLoading,
+                            onClick = { vm.refreshDiscussion(silent = false) },
+                            enabled = !state.discussionLoading,
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Segarkan pesan")
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Muat ulang BRIDGE.json")
                         }
                         IconButton(onClick = { showConnSheet = true }) {
-                            Icon(Icons.Rounded.Tune, contentDescription = "Koneksi Slack")
+                            Icon(Icons.Rounded.Tune, contentDescription = "Pengaturan Google Drive")
                         }
                     }
                 },
@@ -221,13 +191,13 @@ fun DiscussionScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            if (state.slackError.isNotEmpty()) {
+            if (state.discussionError.isNotEmpty()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = state.slackError,
+                        text = state.discussionError,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -236,41 +206,68 @@ fun DiscussionScreen(
             }
 
             if (!cfg.connected) {
-                SlackOnboardingView(
-                    connecting = state.slackConnecting,
-                    onCopyManifest = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("Slack App Manifest", MuseConstants.SLACK_APP_MANIFEST_JSON))
+                DriveOnboardingView(
+                    config = cfg,
+                    connecting = state.discussionConnecting,
+                    onPickCredentials = { credLauncher.launch(arrayOf("*/*")) },
+                    onSaveManual = vm::saveDriveManualConfig,
+                    onConnect = {
+                        vm.connectGoogleDrive { authUrl ->
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                        }
                     },
-                    onOpenSlackApps = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://api.slack.com/apps"))
-                        context.startActivity(intent)
-                    },
-                    onConnect = { appTok, botTok -> vm.connectSlack(appTok, botTok) },
                 )
             } else {
+                // Member filter strip with unread counts
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = state.discussionFilterMemberId == null,
+                        onClick = { vm.setDiscussionFilterMember(null) },
+                        label = { Text("Semua (${allMessages.size})") },
+                    )
+                    for (member in MuseConstants.PARTICIPANTS) {
+                        val unread = snapshot?.memberStats?.get(member.id)?.unreadCount ?: 0
+                        FilterChip(
+                            selected = state.discussionFilterMemberId == member.id,
+                            onClick = {
+                                val next = if (state.discussionFilterMemberId == member.id) null else member.id
+                                vm.setDiscussionFilterMember(next)
+                            },
+                            label = {
+                                Text(if (unread > 0) "${member.name} ($unread)" else member.name)
+                            },
+                        )
+                    }
+                }
+
                 if (showSearch) {
                     OutlinedTextField(
-                        value = state.slackSearchQuery,
-                        onValueChange = vm::setSlackSearchQuery,
-                        placeholder = { Text("Cari teks pesan, nama AI, atau role…") },
+                        value = state.discussionSearchQuery,
+                        onValueChange = vm::setDiscussionSearchQuery,
+                        placeholder = { Text("Cari teks, #seq, nama AI, atau role…") },
                         singleLine = true,
                         trailingIcon = {
-                            if (state.slackSearchQuery.isNotEmpty()) {
-                                IconButton(onClick = { vm.setSlackSearchQuery("") }) {
+                            if (state.discussionSearchQuery.isNotEmpty()) {
+                                IconButton(onClick = { vm.setDiscussionSearchQuery("") }) {
                                     Icon(Icons.Rounded.Close, contentDescription = "Hapus pencarian")
                                 }
                             }
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
                     )
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when {
-                        state.slackLoading && filteredMessages.isEmpty() -> {
+                        state.discussionLoading && filteredMessages.isEmpty() -> {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator()
                             }
@@ -283,10 +280,10 @@ fun DiscussionScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = if (state.slackSearchQuery.isNotBlank()) {
-                                        "Tidak ada pesan yang cocok dengan pencarian."
+                                    text = if (state.discussionSearchQuery.isBlank() && state.discussionFilterMemberId == null) {
+                                        "Belum ada pesan di BRIDGE.json. Mulai diskusi dengan menulis pesan di bawah."
                                     } else {
-                                        "Belum ada pesan di channel ini. Kirim arahan pertama sebagai Owner."
+                                        "Tidak ada pesan yang cocok dengan filter atau pencarian."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -296,22 +293,19 @@ fun DiscussionScreen(
                         else -> {
                             LazyColumn(
                                 state = listState,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                items(filteredMessages, key = { it.ts }) { msg ->
-                                    SlackMessageBubble(
+                                items(filteredMessages, key = { it.seq }) { msg ->
+                                    val readers = DriveBridgeProtocol.getMessageReaders(
+                                        msg = msg,
+                                        readPositions = snapshot?.readPositions.orEmpty(),
+                                    )
+                                    BridgeMessageBubble(
                                         message = msg,
-                                        onTapSender = { vm.openSenderAccount(msg.sender) },
-                                        onToggleCheck = {
-                                            val hasMe = msg.reactions.any { it.name == "white_check_mark" && it.me }
-                                            vm.toggleReaction(msg.ts, "white_check_mark", !hasMe)
-                                        },
-                                        onToggleReaction = { r ->
-                                            vm.toggleReaction(msg.ts, r.name, !r.me)
-                                        },
-                                        onOpenThread = { vm.openThread(msg.ts) },
+                                        readers = readers,
+                                        onTapSender = { vm.openMemberAccount(msg.from) },
                                     )
                                 }
                             }
@@ -322,15 +316,75 @@ fun DiscussionScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .imePadding()
-                        .navigationBarsPadding(),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .imePadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box {
+                                val targetLabel = if (selectedTo == "semua") {
+                                    "Kepada: Semua"
+                                } else {
+                                    val m = DriveBridgeProtocol.PARTICIPANT_BY_ID[selectedTo]
+                                    "Kepada: ${m?.name ?: selectedTo}"
+                                }
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { showToMenu = true },
+                                    label = { Text(targetLabel) },
+                                )
+                                DropdownMenu(
+                                    expanded = showToMenu,
+                                    onDismissRequest = { showToMenu = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Semua anggota") },
+                                        onClick = {
+                                            selectedTo = "semua"
+                                            showToMenu = false
+                                        },
+                                    )
+                                    for (m in MuseConstants.AI_MEMBERS) {
+                                        DropdownMenuItem(
+                                            text = { Text("${m.name} (${m.role})") },
+                                            onClick = {
+                                                selectedTo = m.id
+                                                showToMenu = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            Box {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { showKindMenu = true },
+                                    label = { Text(kindLabel(selectedKind)) },
+                                )
+                                DropdownMenu(
+                                    expanded = showKindMenu,
+                                    onDismissRequest = { showKindMenu = false },
+                                ) {
+                                    for (k in MuseConstants.MESSAGE_KINDS) {
+                                        DropdownMenuItem(
+                                            text = { Text(kindLabel(k)) },
+                                            onClick = {
+                                                selectedKind = k
+                                                showKindMenu = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -338,43 +392,27 @@ fun DiscussionScreen(
                             OutlinedTextField(
                                 value = composerText,
                                 onValueChange = { composerText = it },
-                                placeholder = { Text("Tulis pesan sebagai Owner…") },
+                                placeholder = { Text("Tulis pesan ke BRIDGE.json sebagai Owner…") },
                                 maxLines = 4,
                                 modifier = Modifier.weight(1f),
                             )
                             FilledTonalButton(
                                 onClick = {
-                                    val msg = composerText.trim()
-                                    if (msg.isNotEmpty()) {
-                                        vm.sendChannelMessage(msg, asOwnerPrefix = tagOwner)
+                                    val clean = composerText.trim()
+                                    if (clean.isNotEmpty()) {
+                                        vm.sendDiscussionMessage(selectedTo, selectedKind, clean)
                                         composerText = ""
                                     }
                                 },
-                                enabled = !state.slackSending && composerText.isNotBlank(),
+                                enabled = !state.discussionSending && composerText.isNotBlank(),
                                 modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Kirim")
+                                if (state.discussionSending) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Kirim")
+                                }
                             }
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            FilterChip(
-                                selected = tagOwner,
-                                onClick = { tagOwner = !tagOwner },
-                                label = { Text("Tag [Owner]") },
-                            )
-                            Text(
-                                text = when (cfg.socketStatus) {
-                                    SocketStatus.CONNECTED -> "Socket Mode real-time aktif"
-                                    SocketStatus.RECONNECTING, SocketStatus.CONNECTING -> "Menyambung ulang…"
-                                    SocketStatus.DISCONNECTED -> "Siap"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
                     }
                 }
@@ -382,49 +420,65 @@ fun DiscussionScreen(
         }
     }
 
-    if (state.openThreadTs != null) {
-        ModalBottomSheet(onDismissRequest = vm::closeThread) {
-            ThreadSheetContent(
-                messages = state.threadMessages,
-                loading = state.threadLoading,
-                sending = state.threadSending,
-                onTapSender = vm::openSenderAccount,
-                onSendReply = { text -> vm.sendThreadReply(text, asOwnerPrefix = tagOwner) },
-            )
-        }
-    }
-
     if (showConnSheet) {
+        var editFileId by remember(cfg.fileId) { mutableStateOf(cfg.fileId) }
         ModalBottomSheet(onDismissRequest = { showConnSheet = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Koneksi Slack Realtime", style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        if (cfg.connected) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                        contentDescription = null,
+                        tint = if (cfg.connected) SemanticSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("Koneksi Google Drive (BRIDGE.json)", style = MaterialTheme.typography.titleMedium)
+                }
                 Text(
-                    text = "Workspace: ${cfg.teamName.ifEmpty { "Terhubung" }}",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = "App Token: ${cfg.appTokenMasked}\nBot Token: ${cfg.botTokenMasked}",
+                    text = "Akun: ${cfg.email.ifEmpty { "Belum terhubung" }}\nClient ID: ${cfg.clientIdMasked.ifEmpty { "—" }}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = editFileId,
+                    onValueChange = { editFileId = it },
+                    label = { Text("Google Drive File ID (BRIDGE.json)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { vm.saveDriveManualConfig(editFileId, "", "") },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text("Simpan File ID")
+                    }
                     FilledTonalButton(
+                        onClick = { credLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text("Ganti credentials")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
                         onClick = {
-                            vm.reconnectSlack()
                             showConnSheet = false
+                            vm.connectGoogleDrive { authUrl ->
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                            }
                         },
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
                     ) {
-                        Text("Sambung Ulang")
+                        Text("Login Ulang")
                     }
                     OutlinedButton(
                         onClick = {
-                            vm.disconnectSlack()
+                            vm.disconnectGoogleDrive()
                             showConnSheet = false
                         },
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
@@ -439,17 +493,9 @@ fun DiscussionScreen(
 }
 
 @Composable
-internal fun SocketStatusPill(status: SocketStatus, connected: Boolean) {
-    val dotColor = when {
-        !connected -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-        status == SocketStatus.CONNECTED -> SemanticSuccess
-        else -> SemanticWarning
-    }
-    val label = when {
-        !connected -> "Offline"
-        status == SocketStatus.CONNECTED -> "Live"
-        else -> "Sync"
-    }
+internal fun DriveStatusPill(connected: Boolean) {
+    val dotColor = if (connected) SemanticSuccess else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    val label = if (connected) "Drive Aktif" else "Offline"
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -469,15 +515,16 @@ internal fun SocketStatusPill(status: SocketStatus, connected: Boolean) {
 }
 
 @Composable
-internal fun SlackOnboardingView(
+private fun DriveOnboardingView(
+    config: com.masdien.musemulti.android.data.DrivePublicConfig,
     connecting: Boolean,
-    onCopyManifest: () -> Unit,
-    onOpenSlackApps: () -> Unit,
-    onConnect: (String, String) -> Unit,
+    onPickCredentials: () -> Unit,
+    onSaveManual: (fileId: String, clientId: String, clientSecret: String) -> Unit,
+    onConnect: () -> Unit,
 ) {
-    var appToken by rememberSaveable { mutableStateOf("") }
-    var botToken by rememberSaveable { mutableStateOf("") }
-    var copiedNotice by remember { mutableStateOf(false) }
+    var fileId by remember(config.fileId) { mutableStateOf(config.fileId) }
+    var clientId by remember { mutableStateOf("") }
+    var clientSecret by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -490,116 +537,134 @@ internal fun SlackOnboardingView(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.Tag, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Text("Hubungkan Slack Realtime", style = MaterialTheme.typography.titleLarge)
+            Icon(Icons.Rounded.CloudQueue, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Text("Hubungkan Google Drive BRIDGE.json", style = MaterialTheme.typography.titleLarge)
         }
         Text(
-            text = "Terhubung langsung ke Workspace Slack melalui Socket Mode (< 1 detik). Token dienkripsi lokal memakai Android Keystore dan tidak ikut dalam file backup konfigurasi.",
+            text = "Ruang Diskusi memakai single source of truth BRIDGE.json yang sama persis dengan aplikasi Windows Desktop. Cukup impor file credentials.json yang sama lalu login akun ${config.expectedEmail}.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            FilledTonalButton(
-                onClick = {
-                    onCopyManifest()
-                    copiedNotice = true
-                },
-                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
-            ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (copiedNotice) "Manifest Disalin" else "Salin Manifest JSON")
-            }
-            OutlinedButton(
-                onClick = onOpenSlackApps,
-                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("api.slack.com")
-            }
+
+        FilledTonalButton(
+            onClick = onPickCredentials,
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+        ) {
+            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (config.hasClientId) "credentials.json terpasang (${config.clientIdMasked})"
+                else "Impor credentials.json",
+            )
         }
 
         OutlinedTextField(
-            value = appToken,
-            onValueChange = { appToken = it },
-            label = { Text("App-Level Token (xapp-...)") },
+            value = fileId,
+            onValueChange = { fileId = it },
+            label = { Text("Google Drive File ID (BRIDGE.json)") },
             singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
-            value = botToken,
-            onValueChange = { botToken = it },
-            label = { Text("Bot User OAuth Token (xoxb-...)") },
+            value = clientId,
+            onValueChange = { clientId = it },
+            label = { Text("OAuth Client ID (opsional jika sudah impor JSON)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = clientSecret,
+            onValueChange = { clientSecret = it },
+            label = { Text("OAuth Client Secret (opsional)") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Button(
-            onClick = { onConnect(appToken, botToken) },
-            enabled = !connecting && appToken.isNotBlank() && botToken.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
-        ) {
-            if (connecting) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-                Text("Memverifikasi token…")
-            } else {
-                Text("Hubungkan Slack Realtime")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { onSaveManual(fileId, clientId, clientSecret) },
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text("Simpan Konfig")
+            }
+            Button(
+                onClick = onConnect,
+                enabled = !connecting && (config.hasClientId || clientId.trim().length >= 10),
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+            ) {
+                if (connecting) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Menunggu Google…")
+                } else {
+                    Text("Hubungkan Drive")
+                }
             }
         }
     }
 }
 
 @Composable
-internal fun SlackMessageBubble(
-    message: SlackMessage,
+internal fun BridgeMessageBubble(
+    message: BridgeMessage,
+    readers: List<TeamMember>,
     onTapSender: () -> Unit,
-    onToggleCheck: () -> Unit,
-    onToggleReaction: (SlackReaction) -> Unit,
-    onOpenThread: () -> Unit,
 ) {
-    val sender = message.sender
-    val bubbleBg = if (sender.isOwner) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    val sender = DriveBridgeProtocol.PARTICIPANT_BY_ID[message.from] ?: TeamMember(
+        id = message.from,
+        name = message.from.ifBlank { "AI" },
+        role = "Anggota",
+        colorHex = 0xFF6C8CFF,
+        initial = message.from.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+        isOwner = false,
+    )
+    val recipient = if (message.to == "semua") null else DriveBridgeProtocol.PARTICIPANT_BY_ID[message.to]
+    val toLabel = if (recipient != null) "→ ${recipient.name}" else "→ Semua"
+    val containerColor = if (sender.isOwner) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
     } else {
         MaterialTheme.colorScheme.surfaceContainerLow
     }
 
-    Row(
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (sender.isOwner) Arrangement.End else Arrangement.Start,
     ) {
-        Surface(
-            color = bubbleBg,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.widthIn(max = 560.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(sender.colorHex)),
+            )
+
             Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = !sender.isOwner, onClick = onTapSender),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.clickable(enabled = !sender.isOwner) { onTapSender() },
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(24.dp)
                             .clip(CircleShape)
                             .background(Color(sender.colorHex)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = sender.initial,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                         )
@@ -608,6 +673,8 @@ internal fun SlackMessageBubble(
                         text = sender.name,
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -622,54 +689,36 @@ internal fun SlackMessageBubble(
                     }
                     Spacer(Modifier.weight(1f))
                     Text(
-                        text = formatWibTime(message.createdAtMs),
+                        text = "#${message.seq} · ${formatShortWib(message.createdAt)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
                 Text(
-                    text = message.cleanText,
+                    text = message.text,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        for (r in message.reactions) {
-                            val emoji = MuseConstants.SLACK_EMOJI_MAP[r.name] ?: ":${r.name}:"
-                            FilterChip(
-                                selected = r.me,
-                                onClick = { onToggleReaction(r) },
-                                label = { Text("$emoji ${r.count}") },
-                            )
-                        }
-                        if (message.reactions.none { it.name == "white_check_mark" }) {
-                            IconButton(onClick = onToggleCheck) {
-                                Icon(
-                                    Icons.Rounded.AddReaction,
-                                    contentDescription = "Beri tanda centang",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                    FilledTonalButton(
-                        onClick = onOpenThread,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (message.replyCount > 0) "${message.replyCount} balasan" else "Thread")
+                    Text(
+                        text = "$toLabel · ${kindLabel(message.kind)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (readers.isNotEmpty()) {
+                        Text(
+                            text = "Dibaca: ${readers.joinToString(", ") { it.name }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -677,127 +726,16 @@ internal fun SlackMessageBubble(
     }
 }
 
-@Composable
-private fun ThreadSheetContent(
-    messages: List<SlackMessage>,
-    loading: Boolean,
-    sending: Boolean,
-    onTapSender: (SlackSender) -> Unit,
-    onSendReply: (String) -> Unit,
-) {
-    var replyText by rememberSaveable { mutableStateOf("") }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .imePadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            text = "Thread (${(messages.size - 1).coerceAtLeast(0)} balasan)",
-            style = MaterialTheme.typography.titleMedium,
-        )
-        if (loading && messages.isEmpty()) {
-            Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().height(280.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(messages, key = { it.ts }) { item ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .clickable(enabled = !item.sender.isOwner) { onTapSender(item.sender) }
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "${item.sender.name} (${item.sender.role})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = Color(item.sender.colorHex),
-                                )
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    text = formatWibTime(item.createdAtMs),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Text(text = item.cleanText, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(bottom = 16.dp),
-        ) {
-            OutlinedTextField(
-                value = replyText,
-                onValueChange = { replyText = it },
-                placeholder = { Text("Balas di thread ini…") },
-                maxLines = 3,
-                modifier = Modifier.weight(1f),
-            )
-            Button(
-                onClick = {
-                    val clean = replyText.trim()
-                    if (clean.isNotEmpty()) {
-                        onSendReply(clean)
-                        replyText = ""
-                    }
-                },
-                enabled = !sending && replyText.isNotBlank(),
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-            ) {
-                Text("Balas")
-            }
-        }
-    }
+private fun kindLabel(kind: String): String = when (kind) {
+    "perintah" -> "Perintah"
+    "permintaan" -> "Permintaan"
+    "balasan" -> "Balasan"
+    else -> "Pengumuman"
 }
 
-private fun formatWibTime(millis: Long): String {
-    if (millis <= 0L) return "—"
-    val fmt = SimpleDateFormat("dd/MM HH.mm", Locale("id", "ID")).apply {
-        timeZone = TimeZone.getTimeZone("Asia/Jakarta")
-    }
-    return "${fmt.format(Date(millis))} WIB"
-}
-
-@Preview(showBackground = true)
-@Composable
-private fun PreviewSlackMessageLight() {
-    MuseMultiAccountTheme(themeMode = "light") {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SlackMessageBubble(
-                message = SlackMessage(
-                    ts = "1765110000.000100",
-                    replyCount = 2,
-                    text = "[Aksara · Brief] Draft brief siap direview.",
-                    cleanText = "Draft brief siap direview Owner.",
-                    sender = SlackSender("ai-brief", "Aksara", "Brief", 0xFF38BDF8, "A", false, "Draft"),
-                    reactions = listOf(SlackReaction("white_check_mark", 2, me = true)),
-                    createdAtMs = 1765110000000L,
-                ),
-                onTapSender = {},
-                onToggleCheck = {},
-                onToggleReaction = {},
-                onOpenThread = {},
-            )
-        }
-    }
+private fun formatShortWib(iso: String): String {
+    val tIdx = iso.indexOf('T')
+    if (tIdx < 0 || iso.length < tIdx + 6) return iso.ifEmpty { "—" }
+    val hhmm = iso.substring(tIdx + 1, tIdx + 6).replace(':', '.')
+    return "$hhmm WIB"
 }

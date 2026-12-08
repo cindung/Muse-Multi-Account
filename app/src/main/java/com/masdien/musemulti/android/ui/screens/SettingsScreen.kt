@@ -154,7 +154,7 @@ fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Backup Konfigurasi (Terpisah dari Sesi)", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = "Ekspor & impor daftar akun, role/catatan, warna, kategori, dan preferensi tampilan dalam format JSON yang kompatibel 100% dengan aplikasi Windows Desktop. Sesi login dan token Slack tidak ikut diekspor.",
+                    text = "Ekspor & impor daftar akun, role/catatan, warna, kategori, dan preferensi tampilan dalam format JSON yang kompatibel 100% dengan aplikasi Windows Desktop. Sesi login dan kredensial Google Drive tidak ikut diekspor.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -343,7 +343,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        text = "Token Slack dienkripsi memakai Android Keystore AES-256-GCM. Aplikasi tidak menyuntikkan script, tidak membaca cookies autentikasi, dan hanya mengizinkan navigasi HTTPS.",
+                        text = "Kredensial OAuth Google Drive dienkripsi memakai Android Keystore AES-256-GCM. Aplikasi tidak menyuntikkan script, tidak membaca cookies autentikasi, dan hanya mengizinkan navigasi HTTPS.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -363,7 +363,7 @@ fun SettingsScreen(
             title = { Text("Konfirmasi Impor Konfigurasi") },
             text = {
                 Text(
-                    "Pulihkan ${summary.summary.accountCount} akun dan ${summary.summary.categoryCount} kategori (tema ${summary.summary.theme})?\n\nSesi login WebView dan koneksi Slack tidak akan diubah atau dihapus.",
+                    "Pulihkan ${summary.summary.accountCount} akun dan ${summary.summary.categoryCount} kategori (tema ${summary.summary.theme})?\n\nSesi login WebView dan koneksi Google Drive tidak akan diubah atau dihapus.",
                 )
             },
             confirmButton = {

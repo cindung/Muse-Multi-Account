@@ -9,6 +9,12 @@ object MuseConstants {
     const val CONFIG_BACKUP_VERSION = 1
     const val MAX_CONFIG_BACKUP_BYTES = 256 * 1024
 
+    const val DEFAULT_BRIDGE_FILE_ID = "1ZZGaQPMA5Dc7QCMhSiidYFtONWFPEWCT"
+    const val EXPECTED_GOOGLE_EMAIL = "rizalcreative.id@gmail.com"
+    const val DEFAULT_SENDER_ID = "owner"
+    const val MAX_MESSAGE_CHARS = 4000
+    val MESSAGE_KINDS: List<String> = listOf("pengumuman", "perintah", "permintaan", "balasan")
+
     val SLOTS: List<SlotDef> = (1..10).map { i ->
         SlotDef(
             id = "acc-${i.toString().padStart(2, '0')}",
@@ -24,8 +30,9 @@ object MuseConstants {
         0xFF9B7BFF,
     )
 
-    val PARTICIPANTS: List<TeamMember> = listOf(
-        TeamMember("owner", "Owner", "Pemilik", 0xFF4F8BFF, "O", isOwner = true),
+    val OWNER_MEMBER = TeamMember("owner", "Owner", "Pemilik", 0xFF4F8BFF, "O", isOwner = true)
+
+    val AI_MEMBERS: List<TeamMember> = listOf(
         TeamMember("muse-manager", "Muse", "Manager", 0xFF7C6CFF, "M"),
         TeamMember("ai-brief", "Aksara", "Brief", 0xFF38BDF8, "A"),
         TeamMember("ai-carousel-1", "Citra", "Carousel 1", 0xFFF472B6, "C"),
@@ -36,63 +43,7 @@ object MuseConstants {
         TeamMember("ai-topup", "Navya", "Top-up", 0xFFF87171, "N"),
     )
 
-    val SLACK_EMOJI_MAP: Map<String, String> = mapOf(
-        "white_check_mark" to "✅",
-        "heavy_check_mark" to "✔️",
-        "eyes" to "👀",
-        "+1" to "👍",
-        "thumbsup" to "👍",
-        "fire" to "🔥",
-        "rocket" to "🚀",
-        "tada" to "🎉",
-        "bulb" to "💡",
-        "pray" to "🙏",
-    )
-
-    const val SLACK_APP_MANIFEST_JSON = """{
-  "display_information": {
-    "name": "Muse Owner Desk",
-    "description": "Menghubungkan Muse Multi-Account ke Ruang Diskusi Slack secara real-time (Socket Mode).",
-    "background_color": "#1E2433"
-  },
-  "features": {
-    "bot_user": {
-      "display_name": "Owner",
-      "always_online": true
-    }
-  },
-  "oauth_config": {
-    "scopes": {
-      "bot": [
-        "channels:read",
-        "channels:history",
-        "channels:join",
-        "groups:read",
-        "groups:history",
-        "chat:write",
-        "reactions:read",
-        "reactions:write",
-        "users:read"
-      ]
-    }
-  },
-  "settings": {
-    "event_subscriptions": {
-      "bot_events": [
-        "message.channels",
-        "message.groups",
-        "reaction_added",
-        "reaction_removed"
-      ]
-    },
-    "interactivity": {
-      "is_enabled": false
-    },
-    "org_deploy_enabled": false,
-    "socket_mode_enabled": true,
-    "token_rotation_enabled": false
-  }
-}"""
+    val PARTICIPANTS: List<TeamMember> = listOf(OWNER_MEMBER) + AI_MEMBERS
 }
 
 data class SlotDef(val id: String, val defaultName: String)
@@ -186,7 +137,6 @@ data class BackupConfigPayload(
     val categories: List<CategoryItem> = emptyList(),
     val split: SplitConfig = SplitConfig(),
     val windowBounds: WindowBoundsConfig = WindowBoundsConfig(),
-    val pillPosition: PillPositionConfig = PillPositionConfig(),
 )
 
 @Serializable
@@ -217,62 +167,43 @@ sealed interface BackupParseResult {
     data class Failure(val error: String) : BackupParseResult
 }
 
-data class SlackChannel(
-    val id: String,
-    val name: String,
-    val isPrivate: Boolean = false,
-    val isMember: Boolean = false,
-    val topic: String = "",
-    val numMembers: Int = 0,
+data class BridgeMessage(
+    val seq: Int,
+    val from: String,
+    val to: String,
+    val kind: String,
+    val text: String,
+    val createdAt: String,
 )
 
-data class SlackSender(
+data class BridgeMemberStat(
     val id: String,
     val name: String,
     val role: String,
     val colorHex: Long,
     val initial: String,
-    val isOwner: Boolean = false,
-    val cleanText: String,
+    val lastRead: Int,
+    val unreadCount: Int,
+    val targetedUnreadCount: Int,
+    val targetedTotalCount: Int,
 )
 
-data class SlackReaction(
-    val name: String,
-    val count: Int,
-    val users: List<String> = emptyList(),
-    val me: Boolean = false,
+data class BridgeSnapshot(
+    val counter: Int,
+    val messages: List<BridgeMessage>,
+    val readPositions: Map<String, Int>,
+    val memberStats: Map<String, BridgeMemberStat>,
+    val fetchedAt: String,
 )
 
-data class SlackMessage(
-    val ts: String,
-    val threadTs: String = "",
-    val replyCount: Int = 0,
-    val text: String,
-    val cleanText: String,
-    val sender: SlackSender,
-    val reactions: List<SlackReaction> = emptyList(),
-    val createdAtMs: Long = 0L,
-    val subtype: String = "",
-)
-
-enum class SocketStatus {
-    DISCONNECTED,
-    CONNECTING,
-    CONNECTED,
-    RECONNECTING,
-}
-
-data class SlackPublicConfig(
+data class DrivePublicConfig(
+    val fileId: String = MuseConstants.DEFAULT_BRIDGE_FILE_ID,
+    val clientIdMasked: String = "",
+    val hasClientId: Boolean = false,
+    val hasClientSecret: Boolean = false,
     val connected: Boolean = false,
-    val botTokenMasked: String = "",
-    val appTokenMasked: String = "",
-    val teamName: String = "",
-    val teamId: String = "",
-    val botUserId: String = "",
-    val botId: String = "",
-    val defaultChannelId: String = "",
-    val socketStatus: SocketStatus = SocketStatus.DISCONNECTED,
-    val lastError: String = "",
+    val email: String = "",
+    val expectedEmail: String = MuseConstants.EXPECTED_GOOGLE_EMAIL,
 )
 
 sealed interface AccountRuntimeStatus {

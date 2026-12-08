@@ -48,47 +48,39 @@ import androidx.compose.ui.unit.dp
 import com.masdien.musemulti.android.AppDestination
 import com.masdien.musemulti.android.data.AccountItem
 import com.masdien.musemulti.android.data.AccountRuntimeStatus
+import com.masdien.musemulti.android.data.BridgeMessage
 import com.masdien.musemulti.android.data.CategoryItem
-import com.masdien.musemulti.android.data.SlackMessage
-import com.masdien.musemulti.android.data.SlackReaction
-import com.masdien.musemulti.android.data.SlackSender
-import com.masdien.musemulti.android.data.SocketStatus
+import com.masdien.musemulti.android.data.MuseConstants
 import com.masdien.musemulti.android.ui.screens.AccountListRow
+import com.masdien.musemulti.android.ui.screens.BridgeMessageBubble
+import com.masdien.musemulti.android.ui.screens.DriveStatusPill
 import com.masdien.musemulti.android.ui.screens.MetricReadout
-import com.masdien.musemulti.android.ui.screens.SlackMessageBubble
-import com.masdien.musemulti.android.ui.screens.SocketStatusPill
 import com.masdien.musemulti.android.ui.theme.MuseMultiAccountTheme
 
-private val sampleSlackMessages = listOf(
-    SlackMessage(
-        ts = "1765110000.000100",
-        replyCount = 2,
-        text = "[Owner] Tolong siapkan brief konten film horor Indonesia minggu ini ya tim.",
-        cleanText = "Tolong siapkan brief konten film horor Indonesia minggu ini ya tim.",
-        sender = SlackSender("owner", "Owner", "Pemilik", 0xFF4F8BFF, "O", true, ""),
-        reactions = listOf(
-            SlackReaction("white_check_mark", 3, me = true),
-            SlackReaction("eyes", 2, me = false),
-        ),
-        createdAtMs = 1765110000000L,
+private val sampleBridgeMessages = listOf(
+    BridgeMessage(
+        seq = 101,
+        from = "owner",
+        to = "semua",
+        kind = "perintah",
+        text = "Tolong siapkan brief konten film horor Indonesia minggu ini ya tim.",
+        createdAt = "2026-12-08T09:15:00+07:00",
     ),
-    SlackMessage(
-        ts = "1765110180.000200",
-        replyCount = 1,
-        text = "[Aksara · Brief] Siap Owner! 3 angle topik & verifikasi platform OTT sudah masuk draf brief.",
-        cleanText = "Siap Owner! 3 angle topik & verifikasi platform OTT sudah masuk draf brief.",
-        sender = SlackSender("ai-brief", "Aksara", "Brief", 0xFF38BDF8, "A", false, ""),
-        reactions = listOf(SlackReaction("fire", 1, me = false)),
-        createdAtMs = 1765110180000L,
+    BridgeMessage(
+        seq = 102,
+        from = "ai-brief",
+        to = "owner",
+        kind = "balasan",
+        text = "Siap Owner! 3 angle topik & verifikasi platform OTT sudah masuk draf brief.",
+        createdAt = "2026-12-08T09:18:00+07:00",
     ),
-    SlackMessage(
-        ts = "1765110300.000300",
-        replyCount = 0,
-        text = "[Muse · Manager] Citra ambil brief slide 1-7, Gita siapkan hook Reels 30 detik.",
-        cleanText = "Citra ambil brief slide 1-7, Gita siapkan hook Reels 30 detik.",
-        sender = SlackSender("muse-manager", "Muse", "Manager", 0xFF7C6CFF, "M", false, ""),
-        reactions = emptyList(),
-        createdAtMs = 1765110300000L,
+    BridgeMessage(
+        seq = 103,
+        from = "muse-manager",
+        to = "ai-carousel-1",
+        kind = "perintah",
+        text = "Citra ambil brief slide 1-7, Gita siapkan hook Reels 30 detik.",
+        createdAt = "2026-12-08T09:20:00+07:00",
     ),
 )
 
@@ -123,21 +115,13 @@ private fun PreviewDiscussionContent(themeMode: String) {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text("Ruang Diskusi", style = MaterialTheme.typography.titleMedium)
-                                SocketStatusPill(status = SocketStatus.CONNECTED, connected = true)
+                                DriveStatusPill(connected = true)
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "#all-muse-playgroud",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Icon(
-                                    Icons.Rounded.ArrowDropDown,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
+                            Text(
+                                text = "rizalcreative.id@gmail.com · #103",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
                         }
                     },
                     actions = {
@@ -162,13 +146,11 @@ private fun PreviewDiscussionContent(themeMode: String) {
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(sampleSlackMessages, key = { it.ts }) { msg ->
-                        SlackMessageBubble(
+                    items(sampleBridgeMessages, key = { it.seq }) { msg ->
+                        BridgeMessageBubble(
                             message = msg,
+                            readers = MuseConstants.AI_MEMBERS.take(2),
                             onTapSender = {},
-                            onToggleCheck = {},
-                            onToggleReaction = {},
-                            onOpenThread = {},
                         )
                     }
                 }
@@ -200,9 +182,9 @@ private fun PreviewDiscussionContent(themeMode: String) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            FilterChip(selected = true, onClick = {}, label = { Text("Tag [Owner]") })
+                            FilterChip(selected = true, onClick = {}, label = { Text("Kepada: Semua") })
                             Text(
-                                text = "Socket Mode real-time aktif",
+                                text = "Google Drive BRIDGE.json",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -381,7 +363,7 @@ fun SettingsDarkPreview() {
                         Text("Keamanan & Tentang", style = MaterialTheme.typography.titleSmall)
                         Text("Versi Android 1.0.0 • Maksimal 10 akun Muse.", style = MaterialTheme.typography.bodySmall)
                         Text(
-                            text = "Token Slack dienkripsi Android Keystore AES-256-GCM. Tanpa DOM scraping maupun injeksi script.",
+                            text = "Kredensial Google Drive dienkripsi Android Keystore AES-256-GCM. Tanpa DOM scraping maupun injeksi script.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

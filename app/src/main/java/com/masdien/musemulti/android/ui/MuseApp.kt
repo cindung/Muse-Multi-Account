@@ -65,7 +65,7 @@ fun MuseApp(
                 if (!useRail && !hideBottomBar) {
                     MuseBottomBar(
                         current = state.destination,
-                        unreadDiscussion = state.slackUnreadCount,
+                        unreadDiscussion = state.discussionUnreadCount,
                         accountCount = state.accounts.size,
                         hasUpdate = hasUpdate,
                         onSelect = vm::setDestination,
@@ -81,7 +81,7 @@ fun MuseApp(
                 if (useRail) {
                     MuseNavRail(
                         current = state.destination,
-                        unreadDiscussion = state.slackUnreadCount,
+                        unreadDiscussion = state.discussionUnreadCount,
                         accountCount = state.accounts.size,
                         hasUpdate = hasUpdate,
                         onSelect = vm::setDestination,

@@ -311,7 +311,7 @@ fun MuseWorkspaceScreen(
                 FloatingAccountPill(
                     name = activeAcc.name,
                     color = pillColor,
-                    hasUnread = state.slackUnreadCount > 0,
+                    hasUnread = state.discussionUnreadCount > 0,
                     modifier = Modifier
                         .offset {
                             val maxX = (containerSize.width - pillSize.width - edgeMarginPx * 2).coerceAtLeast(0)
@@ -360,7 +360,7 @@ fun MuseWorkspaceScreen(
                 activeAccount = activeAcc,
                 accounts = state.accounts,
                 runtimeStatuses = state.runtimeStatuses,
-                unreadDiscussion = state.slackUnreadCount,
+                unreadDiscussion = state.discussionUnreadCount,
                 updateNotice = updateNotice,
                 onReload = {
                     vm.reloadWebView(activeAcc.slotId)

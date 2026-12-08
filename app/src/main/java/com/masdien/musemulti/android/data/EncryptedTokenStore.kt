@@ -5,14 +5,14 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
-data class SlackSecrets(
-    val appToken: String = "",
-    val botToken: String = "",
-    val teamName: String = "",
-    val teamId: String = "",
-    val botUserId: String = "",
-    val botId: String = "",
-    val defaultChannelId: String = "",
+data class DriveSecrets(
+    val fileId: String = MuseConstants.DEFAULT_BRIDGE_FILE_ID,
+    val clientId: String = "",
+    val clientSecret: String = "",
+    val refreshToken: String = "",
+    val accessToken: String = "",
+    val expiresAtMs: Long = 0L,
+    val email: String = "",
 )
 
 class EncryptedTokenStore(context: Context) {
@@ -22,40 +22,59 @@ class EncryptedTokenStore(context: Context) {
             .build()
         EncryptedSharedPreferences.create(
             context,
-            "muse_slack_secrets_v1",
+            "muse_drive_secrets_v1",
             masterKey,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
     }
 
-    fun load(): SlackSecrets = SlackSecrets(
-        appToken = prefs.getString("app_token", "").orEmpty(),
-        botToken = prefs.getString("bot_token", "").orEmpty(),
-        teamName = prefs.getString("team_name", "").orEmpty(),
-        teamId = prefs.getString("team_id", "").orEmpty(),
-        botUserId = prefs.getString("bot_user_id", "").orEmpty(),
-        botId = prefs.getString("bot_id", "").orEmpty(),
-        defaultChannelId = prefs.getString("default_channel_id", "").orEmpty(),
-    )
+    init {
+        // Remove legacy Slack encrypted prefs if present from prior app versions.
+        runCatching {
+            context.deleteSharedPreferences("muse_slack_secrets_v1")
+        }
+    }
 
-    fun save(secrets: SlackSecrets) {
+    fun load(): DriveSecrets {
+        val storedFileId = prefs.getString("file_id", "").orEmpty().trim()
+        return DriveSecrets(
+            fileId = storedFileId.ifEmpty { MuseConstants.DEFAULT_BRIDGE_FILE_ID },
+            clientId = prefs.getString("client_id", "").orEmpty(),
+            clientSecret = prefs.getString("client_secret", "").orEmpty(),
+            refreshToken = prefs.getString("refresh_token", "").orEmpty(),
+            accessToken = prefs.getString("access_token", "").orEmpty(),
+            expiresAtMs = prefs.getLong("expires_at_ms", 0L),
+            email = prefs.getString("email", "").orEmpty(),
+        )
+    }
+
+    fun save(secrets: DriveSecrets) {
+        val cleanFileId = secrets.fileId.trim().ifEmpty { MuseConstants.DEFAULT_BRIDGE_FILE_ID }
         prefs.edit()
-            .putString("app_token", secrets.appToken)
-            .putString("bot_token", secrets.botToken)
-            .putString("team_name", secrets.teamName)
-            .putString("team_id", secrets.teamId)
-            .putString("bot_user_id", secrets.botUserId)
-            .putString("bot_id", secrets.botId)
-            .putString("default_channel_id", secrets.defaultChannelId)
+            .putString("file_id", cleanFileId)
+            .putString("client_id", secrets.clientId)
+            .putString("client_secret", secrets.clientSecret)
+            .putString("refresh_token", secrets.refreshToken)
+            .putString("access_token", secrets.accessToken)
+            .putLong("expires_at_ms", secrets.expiresAtMs)
+            .putString("email", secrets.email)
             .apply()
     }
 
-    fun saveDefaultChannel(channelId: String) {
-        prefs.edit().putString("default_channel_id", channelId).apply()
+    fun clearTokensKeepingClient() {
+        val prev = load()
+        save(
+            prev.copy(
+                refreshToken = "",
+                accessToken = "",
+                expiresAtMs = 0L,
+                email = "",
+            ),
+        )
     }
 
-    fun clear() {
+    fun clearAll() {
         prefs.edit().clear().apply()
     }
 }

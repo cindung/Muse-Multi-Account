@@ -12,18 +12,15 @@ import com.masdien.musemulti.android.data.AppConfig
 import com.masdien.musemulti.android.data.AppUpdateManager
 import com.masdien.musemulti.android.data.AppUpdateState
 import com.masdien.musemulti.android.data.BackupParseResult
+import com.masdien.musemulti.android.data.BridgeSnapshot
 import com.masdien.musemulti.android.data.ConfigStore
+import com.masdien.musemulti.android.data.DriveBridgeProtocol
+import com.masdien.musemulti.android.data.DriveOAuthClient
+import com.masdien.musemulti.android.data.DrivePublicConfig
 import com.masdien.musemulti.android.data.EncryptedTokenStore
-import com.masdien.musemulti.android.data.MuseConstants
-import com.masdien.musemulti.android.data.SlackChannel
-import com.masdien.musemulti.android.data.SlackIdentityParser
-import com.masdien.musemulti.android.data.SlackMessage
-import com.masdien.musemulti.android.data.SlackPublicConfig
-import com.masdien.musemulti.android.data.SlackReaction
-import com.masdien.musemulti.android.data.SlackRealtimeClient
-import com.masdien.musemulti.android.data.SlackRealtimeEvent
-import com.masdien.musemulti.android.data.SlackSender
 import com.masdien.musemulti.android.data.UpdateCheckResult
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -49,20 +47,15 @@ data class MuseUiState(
     val selectedCategoryId: String? = null,
     val runtimeStatuses: Map<String, AccountRuntimeStatus> = emptyMap(),
     val multiProfileSupported: Boolean = false,
-    val slackConfig: SlackPublicConfig = SlackPublicConfig(),
-    val slackChannels: List<SlackChannel> = emptyList(),
-    val activeChannelId: String = "",
-    val slackMessages: List<SlackMessage> = emptyList(),
-    val slackLoading: Boolean = false,
-    val slackConnecting: Boolean = false,
-    val slackSending: Boolean = false,
-    val slackSearchQuery: String = "",
-    val slackError: String = "",
-    val slackUnreadCount: Int = 0,
-    val openThreadTs: String? = null,
-    val threadMessages: List<SlackMessage> = emptyList(),
-    val threadLoading: Boolean = false,
-    val threadSending: Boolean = false,
+    val driveConfig: DrivePublicConfig = DrivePublicConfig(),
+    val bridge: BridgeSnapshot? = null,
+    val discussionLoading: Boolean = false,
+    val discussionConnecting: Boolean = false,
+    val discussionSending: Boolean = false,
+    val discussionSearchQuery: String = "",
+    val discussionFilterMemberId: String? = null,
+    val discussionError: String = "",
+    val discussionUnreadCount: Int = 0,
     val updateState: AppUpdateState = AppUpdateState.Idle,
 )
 
@@ -70,12 +63,11 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     private val store = ConfigStore(File(application.filesDir, "muse_config"))
     private val tokenStore = EncryptedTokenStore(application)
     private val updateManager = AppUpdateManager(application.cacheDir)
-    private val slackClient = SlackRealtimeClient(tokenStore) { event ->
-        handleRealtimeEvent(event)
-    }
+    private val driveClient = DriveOAuthClient(tokenStore)
 
-    private val channelMessageCache = mutableMapOf<String, LinkedHashMap<String, SlackMessage>>()
     private val webViewCache = mutableMapOf<String, WebView>()
+    private var pollingJob: Job? = null
+    private var lastSeenCounter: Int = 0
 
     private val _uiState = MutableStateFlow(MuseUiState())
     val uiState: StateFlow<MuseUiState> = _uiState.asStateFlow()
@@ -95,12 +87,12 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
             config = cfg,
             activeSlotId = initialSlot,
             multiProfileSupported = multiProfile,
-            slackConfig = slackClient.getPublicConfig(),
+            driveConfig = driveClient.getPublicConfig(),
         )
 
-        if (slackClient.hasCredentials()) {
-            slackClient.connectSocket()
-            loadSlackChannelsAndMessages()
+        if (driveClient.isConnected()) {
+            refreshDiscussion(silent = false)
+            startPolling()
         }
         checkForUpdates(force = false)
     }
@@ -125,8 +117,8 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDestination(dest: AppDestination) {
         _uiState.update { st ->
-            val clearUnread = if (dest == AppDestination.DISCUSSION) 0 else st.slackUnreadCount
-            st.copy(destination = dest, slackUnreadCount = clearUnread)
+            val clearUnread = if (dest == AppDestination.DISCUSSION) 0 else st.discussionUnreadCount
+            st.copy(destination = dest, discussionUnreadCount = clearUnread)
         }
     }
 
@@ -139,12 +131,16 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openSenderAccount(sender: SlackSender) {
-        val matched = SlackIdentityParser.findMatchingAccount(sender, _uiState.value.accounts)
+    fun openMemberAccount(memberId: String) {
+        val member = DriveBridgeProtocol.PARTICIPANT_BY_ID[memberId] ?: return
+        if (member.isOwner) return
+        val matched = DriveBridgeProtocol.findMatchingAccountForMember(member, _uiState.value.accounts)
         if (matched != null) {
             openAccountInMuse(matched.slotId)
         } else {
-            _snackbarEvents.tryEmit("Tambahkan akun Muse '${sender.name}' (${sender.role}) di tab Akun untuk membuka sesi.")
+            _snackbarEvents.tryEmit(
+                "Tambahkan akun Muse '${member.name}' (${member.role}) di tab Akun untuk membuka sesi.",
+            )
         }
     }
 
@@ -274,7 +270,14 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         val info = avail.info
         viewModelScope.launch {
             _uiState.update {
-                it.copy(updateState = AppUpdateState.Downloading(info, progressPct = 0, downloadedBytes = 0L, totalBytes = info.apkSizeBytes))
+                it.copy(
+                    updateState = AppUpdateState.Downloading(
+                        info = info,
+                        progressPct = 0,
+                        downloadedBytes = 0L,
+                        totalBytes = info.apkSizeBytes,
+                    ),
+                )
             }
             runCatching {
                 updateManager.downloadApk(info) { pct, downloaded, total ->
@@ -330,335 +333,170 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---- Slack Realtime ----
+    // ---- Ruang Diskusi Google Drive (BRIDGE.json) ----
 
-    fun connectSlack(appToken: String, botToken: String) {
-        if (_uiState.value.slackConnecting) return
+    private fun startPolling() {
+        pollingJob?.cancel()
+        pollingJob = viewModelScope.launch {
+            while (isActive) {
+                delay(15_000L)
+                if (driveClient.isConnected()) {
+                    refreshDiscussion(silent = true)
+                }
+            }
+        }
+    }
+
+    fun importDriveCredentialsJson(rawText: String) {
+        runCatching {
+            driveClient.importCredentialsJson(rawText)
+        }.onSuccess { cfg ->
+            _uiState.update { it.copy(driveConfig = cfg, discussionError = "") }
+            _snackbarEvents.tryEmit("credentials.json dimuat (${cfg.clientIdMasked}). Ketuk Hubungkan Google Drive.")
+        }.onFailure { err ->
+            val msg = err.message ?: "Gagal membaca credentials.json."
+            _uiState.update { it.copy(discussionError = msg) }
+            _snackbarEvents.tryEmit(msg)
+        }
+    }
+
+    fun saveDriveManualConfig(fileId: String, clientId: String, clientSecret: String) {
+        runCatching {
+            driveClient.saveManualConfig(fileId, clientId, clientSecret)
+        }.onSuccess { cfg ->
+            _uiState.update { it.copy(driveConfig = cfg, discussionError = "") }
+            _snackbarEvents.tryEmit("Pengaturan Google Drive disimpan.")
+        }.onFailure { err ->
+            val msg = err.message ?: "Pengaturan Google Drive tidak valid."
+            _uiState.update { it.copy(discussionError = msg) }
+            _snackbarEvents.tryEmit(msg)
+        }
+    }
+
+    fun connectGoogleDrive(openExternalUrl: (String) -> Unit) {
+        if (_uiState.value.discussionConnecting) return
         viewModelScope.launch {
-            _uiState.update { it.copy(slackConnecting = true, slackError = "") }
+            _uiState.update { it.copy(discussionConnecting = true, discussionError = "") }
             runCatching {
-                slackClient.saveAndConnect(appToken, botToken)
+                driveClient.connectOAuth { authUrl -> openExternalUrl(authUrl) }
             }.onSuccess { cfg ->
-                _uiState.update { it.copy(slackConnecting = false, slackConfig = cfg) }
-                loadSlackChannelsAndMessages()
-                _snackbarEvents.tryEmit("Slack Realtime terhubung ke ${cfg.teamName.ifEmpty { "Workspace" }}.")
+                _uiState.update { it.copy(discussionConnecting = false, driveConfig = cfg) }
+                refreshDiscussion(silent = false)
+                startPolling()
+                _snackbarEvents.tryEmit(
+                    "Google Drive terhubung (${cfg.email.ifEmpty { "Akun Google" }}).",
+                )
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
-                        slackConnecting = false,
-                        slackError = err.message ?: "Gagal menghubungkan ke Slack.",
-                        slackConfig = slackClient.getPublicConfig(),
+                        discussionConnecting = false,
+                        driveConfig = driveClient.getPublicConfig(),
+                        discussionError = err.message ?: "Gagal menghubungkan ke Google Drive.",
                     )
                 }
             }
         }
     }
 
-    fun reconnectSlack() {
-        slackClient.forceReconnect()
-        _uiState.update { it.copy(slackConfig = slackClient.getPublicConfig()) }
-    }
-
-    fun disconnectSlack() {
-        val cfg = slackClient.disconnect()
-        channelMessageCache.clear()
+    fun disconnectGoogleDrive() {
+        pollingJob?.cancel()
+        pollingJob = null
+        lastSeenCounter = 0
+        val cfg = driveClient.disconnect()
         _uiState.update {
             it.copy(
-                slackConfig = cfg,
-                slackChannels = emptyList(),
-                activeChannelId = "",
-                slackMessages = emptyList(),
-                openThreadTs = null,
-                threadMessages = emptyList(),
-                slackError = "",
-                slackUnreadCount = 0,
+                driveConfig = cfg,
+                bridge = null,
+                discussionError = "",
+                discussionUnreadCount = 0,
             )
         }
-        _snackbarEvents.tryEmit("Koneksi Slack diputuskan.")
+        _snackbarEvents.tryEmit("Koneksi Google Drive diputuskan.")
     }
 
-    fun loadSlackChannelsAndMessages() {
-        if (!slackClient.hasCredentials()) return
+    fun refreshDiscussion(silent: Boolean = false) {
+        if (!driveClient.isConnected()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(slackLoading = true, slackError = "") }
-            runCatching {
-                slackClient.listChannels()
-            }.onSuccess { (channels, selectedId) ->
-                _uiState.update {
-                    it.copy(
-                        slackChannels = channels,
-                        activeChannelId = selectedId,
-                        slackConfig = slackClient.getPublicConfig(),
-                    )
-                }
-                if (selectedId.isNotEmpty()) {
-                    fetchChannelMessages(selectedId)
-                } else {
-                    _uiState.update { it.copy(slackLoading = false) }
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        slackLoading = false,
-                        slackError = err.message ?: "Gagal memuat channel Slack.",
-                    )
-                }
+            if (!silent) {
+                _uiState.update { it.copy(discussionLoading = true, discussionError = "") }
             }
-        }
-    }
-
-    fun selectSlackChannel(channelId: String) {
-        slackClient.selectChannel(channelId)
-        _uiState.update {
-            it.copy(
-                activeChannelId = channelId,
-                openThreadTs = null,
-                threadMessages = emptyList(),
-                slackMessages = getCachedMessages(channelId),
-            )
-        }
-        fetchChannelMessages(channelId)
-    }
-
-    fun fetchChannelMessages(channelId: String = _uiState.value.activeChannelId) {
-        if (channelId.isEmpty() || !slackClient.hasCredentials()) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(slackLoading = true, slackError = "") }
             runCatching {
-                slackClient.fetchMessages(channelId)
-            }.onSuccess { list ->
-                val map = LinkedHashMap<String, SlackMessage>()
-                for (m in list) map[m.ts] = m
-                channelMessageCache[channelId] = map
+                driveClient.fetchBridge()
+            }.onSuccess { snapshot ->
                 _uiState.update { st ->
-                    if (st.activeChannelId == channelId) {
-                        st.copy(slackLoading = false, slackMessages = list)
+                    val newMsgs = if (lastSeenCounter > 0 && snapshot.counter > lastSeenCounter) {
+                        snapshot.counter - lastSeenCounter
                     } else {
-                        st.copy(slackLoading = false)
+                        0
                     }
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        slackLoading = false,
-                        slackError = err.message ?: "Gagal memuat pesan Slack.",
-                    )
-                }
-            }
-        }
-    }
-
-    fun setSlackSearchQuery(q: String) {
-        _uiState.update { it.copy(slackSearchQuery = q) }
-    }
-
-    fun sendChannelMessage(text: String, asOwnerPrefix: Boolean = true) {
-        val channelId = _uiState.value.activeChannelId
-        if (channelId.isEmpty() || _uiState.value.slackSending) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(slackSending = true, slackError = "") }
-            runCatching {
-                slackClient.sendMessage(channelId, text, asOwnerPrefix = asOwnerPrefix)
-            }.onSuccess { sent ->
-                val map = channelMessageCache.getOrPut(channelId) { LinkedHashMap() }
-                map[sent.ts] = sent
-                _uiState.update { st ->
-                    st.copy(
-                        slackSending = false,
-                        slackMessages = getCachedMessages(channelId),
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        slackSending = false,
-                        slackError = err.message ?: "Gagal mengirim pesan ke Slack.",
-                    )
-                }
-            }
-        }
-    }
-
-    fun openThread(threadTs: String) {
-        val channelId = _uiState.value.activeChannelId
-        if (channelId.isEmpty() || !SlackIdentityParser.isValidSlackTs(threadTs)) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(openThreadTs = threadTs, threadLoading = true, threadMessages = emptyList()) }
-            runCatching {
-                slackClient.fetchThread(channelId, threadTs)
-            }.onSuccess { list ->
-                _uiState.update { st ->
-                    if (st.openThreadTs == threadTs) {
-                        st.copy(threadLoading = false, threadMessages = list)
+                    lastSeenCounter = snapshot.counter
+                    val nextUnread = if (st.destination == AppDestination.DISCUSSION) {
+                        0
                     } else {
-                        st.copy(threadLoading = false)
-                    }
-                }
-            }.onFailure { err ->
-                _uiState.update { it.copy(threadLoading = false) }
-                _snackbarEvents.tryEmit(err.message ?: "Gagal membuka thread.")
-            }
-        }
-    }
-
-    fun closeThread() {
-        _uiState.update { it.copy(openThreadTs = null, threadMessages = emptyList()) }
-    }
-
-    fun sendThreadReply(text: String, asOwnerPrefix: Boolean = true) {
-        val channelId = _uiState.value.activeChannelId
-        val threadTs = _uiState.value.openThreadTs ?: return
-        if (channelId.isEmpty() || _uiState.value.threadSending) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(threadSending = true) }
-            runCatching {
-                slackClient.sendMessage(channelId, text, threadTs = threadTs, asOwnerPrefix = asOwnerPrefix)
-            }.onSuccess { sent ->
-                _uiState.update { st ->
-                    val nextThread = if (st.threadMessages.any { it.ts == sent.ts }) {
-                        st.threadMessages
-                    } else {
-                        st.threadMessages + sent
-                    }
-                    val map = channelMessageCache[channelId]
-                    val parent = map?.get(threadTs)
-                    if (parent != null) {
-                        map[threadTs] = parent.copy(replyCount = maxOf(parent.replyCount + 1, nextThread.size - 1))
+                        st.discussionUnreadCount + newMsgs
                     }
                     st.copy(
-                        threadSending = false,
-                        threadMessages = nextThread,
-                        slackMessages = getCachedMessages(channelId),
+                        driveConfig = driveClient.getPublicConfig(),
+                        bridge = snapshot,
+                        discussionLoading = false,
+                        discussionError = "",
+                        discussionUnreadCount = nextUnread,
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(threadSending = false) }
-                _snackbarEvents.tryEmit(err.message ?: "Gagal membalas thread.")
-            }
-        }
-    }
-
-    fun toggleReaction(ts: String, reactionName: String, add: Boolean) {
-        val channelId = _uiState.value.activeChannelId
-        if (channelId.isEmpty()) return
-        viewModelScope.launch {
-            runCatching {
-                slackClient.toggleReaction(channelId, ts, reactionName, add)
-            }.onSuccess {
-                fetchChannelMessages(channelId)
-            }.onFailure { err ->
-                _snackbarEvents.tryEmit(err.message ?: "Gagal mengubah reaksi.")
-            }
-        }
-    }
-
-    private fun getCachedMessages(channelId: String): List<SlackMessage> {
-        val map = channelMessageCache[channelId] ?: return emptyList()
-        return map.values.sortedBy { it.ts.toDoubleOrNull() ?: 0.0 }
-    }
-
-    private fun handleRealtimeEvent(event: SlackRealtimeEvent) {
-        when (event) {
-            is SlackRealtimeEvent.StatusChanged -> {
-                _uiState.update { st ->
-                    st.copy(slackConfig = slackClient.getPublicConfig())
-                }
-                if (event.resyncNeeded && _uiState.value.activeChannelId.isNotEmpty()) {
-                    fetchChannelMessages(_uiState.value.activeChannelId)
-                }
-            }
-            is SlackRealtimeEvent.MessageReceived -> {
-                val msg = event.message
-                val isReply = msg.threadTs.isNotEmpty() && msg.threadTs != msg.ts
-                if (!isReply || msg.subtype == "thread_broadcast") {
-                    val map = channelMessageCache.getOrPut(event.channelId) { LinkedHashMap() }
-                    map[msg.ts] = msg
-                }
-                if (isReply) {
-                    val map = channelMessageCache[event.channelId]
-                    val parent = map?.get(msg.threadTs)
-                    if (parent != null) {
-                        map[msg.threadTs] = parent.copy(replyCount = parent.replyCount + 1)
-                    }
-                }
-                _uiState.update { st ->
-                    val updatedList = if (st.activeChannelId == event.channelId) {
-                        getCachedMessages(event.channelId)
-                    } else {
-                        st.slackMessages
-                    }
-                    val updatedThread = if (isReply &&
-                        st.activeChannelId == event.channelId &&
-                        st.openThreadTs == msg.threadTs &&
-                        st.threadMessages.none { it.ts == msg.ts }
-                    ) {
-                        st.threadMessages + msg
-                    } else {
-                        st.threadMessages
-                    }
-                    val nextUnread = if (st.destination != AppDestination.DISCUSSION && !msg.sender.isOwner) {
-                        st.slackUnreadCount + 1
-                    } else {
-                        st.slackUnreadCount
-                    }
-                    st.copy(
-                        slackMessages = updatedList,
-                        threadMessages = updatedThread,
-                        slackUnreadCount = nextUnread,
-                    )
-                }
-            }
-            is SlackRealtimeEvent.ReactionChanged -> {
-                val map = channelMessageCache[event.channelId]
-                val target = map?.get(event.ts) ?: return
-                val nextReacts = target.reactions.toMutableList()
-                val idx = nextReacts.indexOfFirst { it.name == event.reaction }
-                if (event.added) {
-                    if (idx >= 0) {
-                        val r = nextReacts[idx]
-                        if (event.userId !in r.users) {
-                            nextReacts[idx] = r.copy(
-                                count = r.count + 1,
-                                users = r.users + event.userId,
-                                me = r.me || event.isOwn,
-                            )
-                        }
-                    } else {
-                        nextReacts += SlackReaction(
-                            name = event.reaction,
-                            count = 1,
-                            users = listOf(event.userId).filter { it.isNotEmpty() },
-                            me = event.isOwn,
-                        )
-                    }
-                } else if (idx >= 0) {
-                    val r = nextReacts[idx]
-                    val nextUsers = r.users.filterNot { it == event.userId }
-                    val nextCount = (r.count - 1).coerceAtLeast(0)
-                    if (nextCount == 0) {
-                        nextReacts.removeAt(idx)
-                    } else {
-                        nextReacts[idx] = r.copy(
-                            count = nextCount,
-                            users = nextUsers,
-                            me = if (event.isOwn) false else r.me,
+                if (!silent) {
+                    _uiState.update {
+                        it.copy(
+                            discussionLoading = false,
+                            driveConfig = driveClient.getPublicConfig(),
+                            discussionError = err.message ?: "Gagal memuat BRIDGE.json.",
                         )
                     }
                 }
-                map[event.ts] = target.copy(reactions = nextReacts)
-                _uiState.update { st ->
-                    if (st.activeChannelId == event.channelId) {
-                        st.copy(slackMessages = getCachedMessages(event.channelId))
-                    } else {
-                        st
-                    }
+            }
+        }
+    }
+
+    fun sendDiscussionMessage(to: String, kind: String, text: String) {
+        if (!driveClient.isConnected() || _uiState.value.discussionSending) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(discussionSending = true, discussionError = "") }
+            runCatching {
+                driveClient.sendMessage(
+                    from = "owner",
+                    to = to,
+                    kind = kind,
+                    text = text,
+                )
+            }.onSuccess { (_, nextSnapshot) ->
+                lastSeenCounter = nextSnapshot.counter
+                _uiState.update {
+                    it.copy(
+                        discussionSending = false,
+                        bridge = nextSnapshot,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        discussionSending = false,
+                        discussionError = err.message ?: "Gagal mengirim pesan ke Google Drive.",
+                    )
                 }
             }
         }
+    }
+
+    fun setDiscussionSearchQuery(q: String) {
+        _uiState.update { it.copy(discussionSearchQuery = q) }
+    }
+
+    fun setDiscussionFilterMember(memberId: String?) {
+        _uiState.update { it.copy(discussionFilterMemberId = memberId) }
     }
 
     override fun onCleared() {
-        slackClient.dispose()
+        pollingJob?.cancel()
         webViewCache.values.forEach { wv ->
             wv.stopLoading()
             wv.destroy()
