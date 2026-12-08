@@ -291,17 +291,25 @@ fun SettingsScreen(
                             onClick = {
                                 if (context.packageManager.canRequestPackageInstalls()) {
                                     installPermissionNotice = false
-                                    context.startActivity(
-                                        AppUpdateManager.buildInstallIntent(context, File(upd.apkPath)),
-                                    )
+                                    runCatching {
+                                        context.startActivity(
+                                            AppUpdateManager.buildInstallIntent(context, File(upd.apkPath)),
+                                        )
+                                    }.onFailure { err ->
+                                        vm.showMessage(err.message ?: "Gagal membuka installer Android.")
+                                    }
                                 } else {
                                     installPermissionNotice = true
-                                    context.startActivity(
-                                        Intent(
-                                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                            Uri.parse("package:${context.packageName}"),
-                                        ),
-                                    )
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ),
+                                        )
+                                    }.onFailure { err ->
+                                        vm.showMessage(err.message ?: "Buka Setelan HP untuk mengizinkan instalasi APK.")
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),

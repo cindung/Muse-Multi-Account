@@ -19,6 +19,7 @@ import com.masdien.musemulti.android.data.DriveOAuthClient
 import com.masdien.musemulti.android.data.DrivePublicConfig
 import com.masdien.musemulti.android.data.EncryptedTokenStore
 import com.masdien.musemulti.android.data.UpdateCheckResult
+import com.masdien.musemulti.android.data.UpdateReleaseInfo
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -68,6 +69,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     private val webViewCache = mutableMapOf<String, WebView>()
     private var pollingJob: Job? = null
     private var lastSeenCounter: Int = 0
+    private var lastAvailableUpdate: UpdateReleaseInfo? = null
 
     private val _uiState = MutableStateFlow(MuseUiState())
     val uiState: StateFlow<MuseUiState> = _uiState.asStateFlow()
@@ -293,8 +295,17 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = updateManager.checkLatestRelease(BuildConfig.VERSION_NAME, force = force)) {
                 is UpdateCheckResult.NotDue -> Unit
                 is UpdateCheckResult.UpdateAvailable -> {
-                    _uiState.update { it.copy(updateState = AppUpdateState.Available(res.info)) }
-                    _snackbarEvents.tryEmit("Update tersedia: ${res.info.tag}")
+                    lastAvailableUpdate = res.info
+                    val cachedApk = updateManager.findCachedApk(res.info.version)
+                    if (cachedApk != null) {
+                        _uiState.update {
+                            it.copy(updateState = AppUpdateState.ReadyToInstall(res.info, cachedApk.absolutePath))
+                        }
+                        _snackbarEvents.tryEmit("Update ${res.info.tag} siap dipasang di Setelan.")
+                    } else {
+                        _uiState.update { it.copy(updateState = AppUpdateState.Available(res.info)) }
+                        _snackbarEvents.tryEmit("Update tersedia: ${res.info.tag}")
+                    }
                 }
                 is UpdateCheckResult.UpToDate -> {
                     if (force) {
@@ -313,8 +324,9 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadPendingUpdate() {
-        val avail = _uiState.value.updateState as? AppUpdateState.Available ?: return
-        val info = avail.info
+        val info = (_uiState.value.updateState as? AppUpdateState.Available)?.info
+            ?: lastAvailableUpdate
+            ?: return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(

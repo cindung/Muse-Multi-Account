@@ -2,7 +2,6 @@ package com.masdien.musemulti.android.data
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -13,6 +12,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -87,9 +87,15 @@ class AppUpdateManager(private val cacheDir: File) {
     private val downloadClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.MINUTES)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
+
+    fun findCachedApk(version: String): File? {
+        val target = File(updatesDir, apkFileNameForVersion(version))
+        return target.takeIf { it.isFile && hasValidApkMagic(it) }
+    }
 
     suspend fun checkLatestRelease(currentVersion: String, force: Boolean): UpdateCheckResult =
         withContext(Dispatchers.IO) {
@@ -102,7 +108,7 @@ class AppUpdateManager(private val cacheDir: File) {
             val req = Request.Builder()
                 .url(LATEST_RELEASE_API)
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "MuseMultiAccount-Android/$currentVersion")
+                .header("User-Agent", "Muse-Android/$currentVersion")
                 .build()
 
             val response = runCatching { apiClient.newCall(req).execute() }.getOrElse { err ->
@@ -156,47 +162,37 @@ class AppUpdateManager(private val cacheDir: File) {
             }
         }
 
-        val safeVer = info.version.ifBlank { "latest" }.replace(Regex("[^0-9A-Za-z._-]"), "_")
-        val partFile = File(updatesDir, "muse-update-$safeVer.apk.part")
-        val finalFile = File(updatesDir, "muse-update-$safeVer.apk")
+        val apkName = apkFileNameForVersion(info.version)
+        val partFile = File(updatesDir, "$apkName.part")
+        val finalFile = File(updatesDir, apkName)
 
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "MuseMultiAccount-Android")
+            .header("Accept-Encoding", "identity")
+            .header("User-Agent", "Muse-Android")
             .build()
 
         downloadClient.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
                 throw IllegalStateException("Gagal mengunduh APK (HTTP ${res.code}).")
             }
-            val finalUrl = res.request.url.toString()
-            if (!isAllowedDownloadUrl(finalUrl)) {
+            if (!isAllowedHost(res.request.url.scheme, res.request.url.host)) {
                 throw SecurityException("Pengalihan URL unduhan di luar domain GitHub tepercaya.")
             }
 
             val body = res.body ?: throw IllegalStateException("Body unduhan APK kosong.")
-            val total = body.contentLength().takeIf { it > 0L } ?: info.apkSizeBytes.coerceAtLeast(0L)
+            val contentLen = body.contentLength()
+            val total = contentLen.takeIf { it > 0L } ?: info.apkSizeBytes.coerceAtLeast(0L)
             var downloaded = 0L
             var lastReportedPct = -1
 
             body.byteStream().use { input ->
                 FileOutputStream(partFile).use { out ->
                     val buf = ByteArray(16 * 1024)
-                    var checkedMagic = false
                     while (true) {
                         val read = input.read(buf)
-                        if (read <= 0) break
-                        if (!checkedMagic) {
-                            checkedMagic = true
-                            val validZipMagic = read >= 4 &&
-                                buf[0] == 0x50.toByte() &&
-                                buf[1] == 0x4B.toByte() &&
-                                buf[2] == 0x03.toByte() &&
-                                buf[3] == 0x04.toByte()
-                            if (!validZipMagic) {
-                                throw IllegalStateException("File unduhan bukan paket APK yang valid.")
-                            }
-                        }
+                        if (read == -1) break
+                        if (read == 0) continue
                         out.write(buf, 0, read)
                         downloaded += read
                         val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
@@ -209,6 +205,10 @@ class AppUpdateManager(private val cacheDir: File) {
                 }
             }
 
+            if (!hasValidApkMagic(partFile)) {
+                partFile.delete()
+                throw IllegalStateException("File unduhan bukan paket APK yang valid.")
+            }
             if (total > 0L && downloaded != total) {
                 partFile.delete()
                 throw IllegalStateException("Ukuran file unduhan tidak lengkap ($downloaded/$total byte).")
@@ -245,6 +245,27 @@ class AppUpdateManager(private val cacheDir: File) {
 
         private val json = Json {
             ignoreUnknownKeys = true
+            coerceInputValues = true
+        }
+
+        fun apkFileNameForVersion(version: String): String {
+            val safeVer = version.ifBlank { "latest" }.replace(Regex("[^0-9A-Za-z._-]"), "_")
+            return "muse-update-$safeVer.apk"
+        }
+
+        fun hasValidApkMagic(file: File): Boolean {
+            if (!file.isFile || file.length() < 4L) return false
+            val header = ByteArray(4)
+            return runCatching {
+                FileInputStream(file).use { input ->
+                    val n = input.read(header)
+                    n == 4 &&
+                        header[0] == 0x50.toByte() &&
+                        header[1] == 0x4B.toByte() &&
+                        header[2] == 0x03.toByte() &&
+                        header[3] == 0x04.toByte()
+                }
+            }.getOrDefault(false)
         }
 
         fun normalizeVersion(raw: String): String =
@@ -268,14 +289,19 @@ class AppUpdateManager(private val cacheDir: File) {
             return compareVersions(cleanLatest, normalizeVersion(currentVersion)) > 0
         }
 
+        fun isAllowedHost(scheme: String, host: String): Boolean {
+            if (!scheme.equals("https", ignoreCase = true)) return false
+            val clean = host.trim().lowercase()
+            if (clean.isEmpty()) return false
+            return clean == "github.com" ||
+                clean.endsWith(".github.com") ||
+                clean == "githubusercontent.com" ||
+                clean.endsWith(".githubusercontent.com")
+        }
+
         fun isAllowedDownloadUrl(url: String): Boolean {
             val parsed = runCatching { URI(url.trim()) }.getOrNull() ?: return false
-            if (!parsed.scheme.equals("https", ignoreCase = true)) return false
-            val host = parsed.host?.trim()?.lowercase() ?: return false
-            return host == "github.com" ||
-                host.endsWith(".github.com") ||
-                host == "githubusercontent.com" ||
-                host.endsWith(".githubusercontent.com")
+            return isAllowedHost(parsed.scheme.orEmpty(), parsed.host.orEmpty())
         }
 
         fun parseReleaseJson(rawJson: String): UpdateReleaseInfo? {
