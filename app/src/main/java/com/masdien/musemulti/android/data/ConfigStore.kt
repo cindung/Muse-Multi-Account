@@ -13,6 +13,7 @@ class ConfigStore(private val baseDir: File) {
         ignoreUnknownKeys = true
         prettyPrint = true
         encodeDefaults = true
+        coerceInputValues = true
     }
 
     private val accountsFile = File(baseDir, "accounts.json")

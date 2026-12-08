@@ -5,7 +5,6 @@ import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.webkit.ProfileStore
-import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.masdien.musemulti.android.data.AccountItem
 import com.masdien.musemulti.android.data.AccountRuntimeStatus
@@ -101,13 +100,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getOrCreateWebView(slotId: String, factory: () -> WebView): WebView {
-        return webViewCache.getOrPut(slotId) {
-            factory().also { wv ->
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    runCatching { WebViewCompat.setProfile(wv, "muse_$slotId") }
-                }
-            }
-        }
+        return webViewCache.getOrPut(slotId) { factory() }
     }
 
     fun updateRuntimeStatus(slotId: String, status: AccountRuntimeStatus) {

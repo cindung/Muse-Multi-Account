@@ -86,4 +86,57 @@ class ConfigStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun importDesktopPayloadWithNullDefaultsAndUncategorizedAccount() {
+        val dir = Files.createTempDirectory("muse-android-nulls-").toFile()
+        try {
+            val store = ConfigStore(dir)
+            val rows = (1..9).joinToString(",") { i ->
+                val sid = "acc-${i.toString().padStart(2, '0')}"
+                """{"slotId":"$sid","name":"Akun$i","email":null,"note":"","colorIndex":null,"muted":false}"""
+            }
+            val inCat = (2..9).joinToString(",") { i ->
+                "\"acc-${i.toString().padStart(2, '0')}\""
+            }
+            val rawJson = """
+                {
+                  "type": "muse-multi-account-config-backup",
+                  "schemaVersion": 1,
+                  "exportedAt": "2026-12-08T08:00:00.000Z",
+                  "appVersion": "1.1.1",
+                  "includesSessions": false,
+                  "accounts": [$rows],
+                  "config": {
+                    "theme": "dark",
+                    "notificationsEnabled": false,
+                    "tabOrder": [],
+                    "categories": [
+                      {
+                        "id": "cat-abc123",
+                        "name": "Tim Produksi",
+                        "parentId": null,
+                        "order": 0,
+                        "collapsed": false,
+                        "accountIds": [$inCat]
+                      }
+                    ],
+                    "windowBounds": null
+                  }
+                }
+            """.trimIndent()
+
+            val parsed = store.importConfigBackup(rawJson)
+            assertTrue(parsed is BackupParseResult.Success)
+            val accounts = store.loadAccounts()
+            assertEquals(9, accounts.size)
+            assertEquals(-1, accounts[0].colorIndex)
+            val cats = store.getConfig().categories
+            assertEquals(1, cats.size)
+            assertEquals(8, cats[0].accountIds.size)
+            assertFalse("acc-01" in cats[0].accountIds)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

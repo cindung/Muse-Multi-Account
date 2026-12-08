@@ -50,6 +50,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,6 +61,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.masdien.musemulti.android.MuseUiState
 import com.masdien.musemulti.android.MuseViewModel
 import com.masdien.musemulti.android.data.AccountRuntimeStatus
@@ -262,18 +265,15 @@ fun MuseWorkspaceScreen(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    AndroidView(
-                        factory = { _ ->
-                            (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
-                            activeWebView
-                        },
-                        update = { wv ->
-                            (wv.parent as? ViewGroup)?.let { parent ->
-                                // Kept cleanly attached
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    key(activeAcc.slotId) {
+                        AndroidView(
+                            factory = { _ ->
+                                (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
+                                activeWebView
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         }
@@ -306,6 +306,20 @@ fun MuseWorkspaceScreen(
     }
 }
 
+private fun configureAccountProfileCookies(webView: WebView, slotId: String) {
+    // Must be called before touching settings, CookieManager, WebViewClient, or loadUrl
+    val profileCookies = if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+        runCatching {
+            WebViewCompat.setProfile(webView, "muse_$slotId")
+            WebViewCompat.getProfile(webView).cookieManager
+        }.getOrElse { CookieManager.getInstance() }
+    } else {
+        CookieManager.getInstance()
+    }
+    profileCookies.setAcceptCookie(true)
+    profileCookies.setAcceptThirdPartyCookies(webView, true)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 private fun createConfiguredWebView(
     context: android.content.Context,
@@ -315,11 +329,11 @@ private fun createConfiguredWebView(
     onPopupClose: () -> Unit,
 ): WebView {
     return WebView(context).apply {
+        configureAccountProfileCookies(this, slotId)
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
-        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.allowFileAccess = false
@@ -368,9 +382,12 @@ private fun createConfiguredWebView(
                 resultMsg: Message?,
             ): Boolean {
                 val popup = WebView(context).apply {
+                    configureAccountProfileCookies(this, slotId)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
                             return req?.url?.scheme?.lowercase() != "https"

@@ -155,7 +155,7 @@ fun SettingsScreen(
                         Text("Ekspor JSON")
                     }
                     Button(
-                        onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) },
+                        onClick = { importLauncher.launch(arrayOf("*/*")) },
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
                     ) {
                         Text("Impor JSON")
