@@ -95,6 +95,7 @@ import com.masdien.musemulti.android.MuseViewModel
 import com.masdien.musemulti.android.data.AccountItem
 import com.masdien.musemulti.android.data.AccountRuntimeStatus
 import com.masdien.musemulti.android.data.AppUpdateState
+import com.masdien.musemulti.android.data.ConfigStore
 import com.masdien.musemulti.android.data.MuseConstants
 import kotlin.math.roundToInt
 
@@ -356,9 +357,12 @@ fun MuseWorkspaceScreen(
             else -> null
         }
         ModalBottomSheet(onDismissRequest = { showQuickSwitcher = false }) {
+            val orderedAccounts = remember(state.accounts, state.config) {
+                ConfigStore.orderedAccounts(state.accounts, state.config, null)
+            }
             QuickSwitcherSheetContent(
                 activeAccount = activeAcc,
-                accounts = state.accounts,
+                accounts = orderedAccounts,
                 runtimeStatuses = state.runtimeStatuses,
                 unreadDiscussion = state.discussionUnreadCount,
                 updateNotice = updateNotice,

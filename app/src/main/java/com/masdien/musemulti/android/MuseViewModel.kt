@@ -224,6 +224,40 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun renameCategory(categoryId: String, newName: String, parentId: String?) {
+        if (store.renameCategory(categoryId, newName, parentId, updateParent = true)) {
+            refreshStoreState()
+            _snackbarEvents.tryEmit("Kategori diperbarui.")
+        } else {
+            _snackbarEvents.tryEmit("Nama atau induk kategori tidak valid.")
+        }
+    }
+
+    fun moveCategoryOrder(categoryId: String, delta: Int) {
+        if (store.moveCategoryOrder(categoryId, delta)) {
+            refreshStoreState()
+        }
+    }
+
+    fun setCategoryMembers(categoryId: String, slotIds: List<String>) {
+        if (store.setCategoryMembers(categoryId, slotIds)) {
+            refreshStoreState()
+            _snackbarEvents.tryEmit("Anggota kategori diperbarui.")
+        }
+    }
+
+    fun moveAccountOrder(slotId: String, delta: Int, categoryId: String?) {
+        if (store.moveAccount(slotId, delta, categoryId)) {
+            refreshStoreState()
+        }
+    }
+
+    fun reorderAccounts(orderedSlotIds: List<String>, categoryId: String?) {
+        if (store.reorderAccounts(orderedSlotIds, categoryId)) {
+            refreshStoreState()
+        }
+    }
+
     fun setTheme(theme: String) {
         store.setTheme(theme)
         refreshStoreState()

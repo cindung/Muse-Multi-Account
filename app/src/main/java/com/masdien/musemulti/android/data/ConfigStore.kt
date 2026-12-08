@@ -245,6 +245,125 @@ class ConfigStore(private val baseDir: File) {
         true
     }
 
+    fun renameCategory(
+        categoryId: String,
+        newName: String,
+        parentId: String? = null,
+        updateParent: Boolean = false,
+    ): Boolean = synchronized(lock) {
+        val clean = sanitizeCategoryName(newName)
+        if (clean.isEmpty()) return false
+        val cfg = readConfigInternal()
+        val idx = cfg.categories.indexOfFirst { it.id == categoryId }
+        if (idx < 0) return false
+        val target = cfg.categories[idx]
+
+        val nextParent = if (!updateParent) {
+            target.parentId
+        } else {
+            val cleanPid = parentId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanPid != null) {
+                if (cleanPid == categoryId) return false
+                val byId = cfg.categories.associateBy { it.id }
+                if (!byId.containsKey(cleanPid)) return false
+                // Guard against ancestor cycles
+                var cursor: String? = cleanPid
+                val visited = mutableSetOf<String>()
+                while (cursor != null && visited.add(cursor)) {
+                    if (cursor == categoryId) return false
+                    cursor = byId[cursor]?.parentId
+                }
+            }
+            cleanPid
+        }
+
+        val nextOrder = if (nextParent != target.parentId) {
+            (cfg.categories.filter { it.parentId == nextParent && it.id != categoryId }.maxOfOrNull { it.order } ?: -1) + 1
+        } else {
+            target.order
+        }
+
+        val cats = cfg.categories.toMutableList()
+        cats[idx] = target.copy(name = clean, parentId = nextParent, order = nextOrder)
+        writeConfigInternal(cfg.copy(categories = cats))
+        true
+    }
+
+    fun moveCategoryOrder(categoryId: String, delta: Int): Boolean = synchronized(lock) {
+        val cfg = readConfigInternal()
+        val target = cfg.categories.firstOrNull { it.id == categoryId } ?: return false
+        val siblings = cfg.categories
+            .filter { it.parentId == target.parentId }
+            .sortedWith(compareBy<CategoryItem> { it.order }.thenBy { it.name })
+            .toMutableList()
+        val idx = siblings.indexOfFirst { it.id == categoryId }
+        if (idx < 0) return false
+        val newIdx = (idx + delta).coerceIn(0, siblings.lastIndex)
+        if (newIdx == idx) return false
+
+        val moved = siblings.removeAt(idx)
+        siblings.add(newIdx, moved)
+
+        val orderMap = siblings.mapIndexed { orderIdx, item -> item.id to orderIdx }.toMap()
+        val nextCats = cfg.categories.map { c ->
+            orderMap[c.id]?.let { newOrd -> c.copy(order = newOrd) } ?: c
+        }
+        writeConfigInternal(cfg.copy(categories = nextCats))
+        true
+    }
+
+    fun setCategoryMembers(categoryId: String, slotIds: List<String>): Boolean = synchronized(lock) {
+        val cfg = readConfigInternal()
+        val idx = cfg.categories.indexOfFirst { it.id == categoryId }
+        if (idx < 0) return false
+        val existingSlots = readAccountsInternal().map { it.slotId }.toSet()
+        val targetSet = slotIds.filter { it in existingSlots }.toSet()
+        val target = cfg.categories[idx]
+        val preserved = target.accountIds.filter { it in targetSet }
+        val appended = slotIds.filter { it in targetSet && it !in preserved }
+        val cats = cfg.categories.toMutableList()
+        cats[idx] = target.copy(accountIds = (preserved + appended).distinct())
+        writeConfigInternal(cfg.copy(categories = cats))
+        true
+    }
+
+    fun reorderAccounts(orderedSlotIds: List<String>, categoryId: String? = null): Boolean = synchronized(lock) {
+        val accounts = readAccountsInternal()
+        val existingIds = accounts.map { it.slotId }.toSet()
+        val cfg = readConfigInternal()
+
+        if (categoryId == null) {
+            val valid = orderedSlotIds.filter { it in existingIds }.distinct()
+            val tail = accounts.map { it.slotId }.filterNot { it in valid }
+            writeConfigInternal(cfg.copy(tabOrder = valid + tail))
+            return true
+        }
+
+        val catIdx = cfg.categories.indexOfFirst { it.id == categoryId }
+        if (catIdx < 0) return false
+        val target = cfg.categories[catIdx]
+        val memberSet = target.accountIds.filter { it in existingIds }.toSet()
+        val valid = orderedSlotIds.filter { it in memberSet }.distinct()
+        val tail = target.accountIds.filter { it in memberSet && it !in valid }
+        val cats = cfg.categories.toMutableList()
+        cats[catIdx] = target.copy(accountIds = valid + tail)
+        writeConfigInternal(cfg.copy(categories = cats))
+        true
+    }
+
+    fun moveAccount(slotId: String, delta: Int, categoryId: String? = null): Boolean = synchronized(lock) {
+        val accounts = readAccountsInternal()
+        val cfg = readConfigInternal()
+        val currentOrder = orderedAccounts(accounts, cfg, categoryId).map { it.slotId }.toMutableList()
+        val idx = currentOrder.indexOf(slotId)
+        if (idx < 0) return false
+        val newIdx = (idx + delta).coerceIn(0, currentOrder.lastIndex)
+        if (newIdx == idx) return false
+        val moved = currentOrder.removeAt(idx)
+        currentOrder.add(newIdx, moved)
+        reorderAccounts(currentOrder, categoryId)
+    }
+
     fun setAccountExpanded(slotId: String, expanded: Boolean) = synchronized(lock) {
         val cfg = readConfigInternal()
         val nextMap = cfg.sidebar.expandedDetailsByAccountId.toMutableMap()
@@ -393,5 +512,49 @@ class ConfigStore(private val baseDir: File) {
             ),
         )
         result
+    }
+
+    companion object {
+        fun orderedAccounts(
+            accounts: List<AccountItem>,
+            config: AppConfig,
+            categoryId: String? = null,
+        ): List<AccountItem> {
+            val byId = accounts.associateBy { it.slotId }
+            if (categoryId == null) {
+                val ordered = config.tabOrder.mapNotNull { byId[it] }
+                val seen = ordered.map { it.slotId }.toSet()
+                return ordered + accounts.filterNot { it.slotId in seen }
+            }
+            val cat = config.categories.firstOrNull { it.id == categoryId } ?: return emptyList()
+            return cat.accountIds.mapNotNull { byId[it] }
+        }
+
+        fun orderedCategoriesFlat(categories: List<CategoryItem>): List<Pair<CategoryItem, Int>> {
+            if (categories.isEmpty()) return emptyList()
+            val sorted = categories.sortedWith(compareBy<CategoryItem> { it.order }.thenBy { it.name })
+            val ids = sorted.map { it.id }.toSet()
+            val byParent = sorted.groupBy { c -> c.parentId?.takeIf { it in ids } }
+            val result = mutableListOf<Pair<CategoryItem, Int>>()
+            val visited = mutableSetOf<String>()
+
+            fun visit(parentId: String?, depth: Int) {
+                if (depth > 10) return
+                for (child in byParent[parentId].orEmpty()) {
+                    if (visited.add(child.id)) {
+                        result += child to depth
+                        visit(child.id, depth + 1)
+                    }
+                }
+            }
+
+            visit(null, 0)
+            for (c in sorted) {
+                if (visited.add(c.id)) {
+                    result += c to 0
+                }
+            }
+            return result
+        }
     }
 }

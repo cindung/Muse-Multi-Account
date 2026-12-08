@@ -15,15 +15,17 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -32,6 +34,10 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -70,6 +76,7 @@ import com.masdien.musemulti.android.MuseViewModel
 import com.masdien.musemulti.android.data.AccountItem
 import com.masdien.musemulti.android.data.AccountRuntimeStatus
 import com.masdien.musemulti.android.data.CategoryItem
+import com.masdien.musemulti.android.data.ConfigStore
 import com.masdien.musemulti.android.data.MuseConstants
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,18 +87,16 @@ fun AccountsScreen(
 ) {
     var editingAccount by remember { mutableStateOf<AccountItem?>(null) }
     var showAccountSheet by rememberSaveable { mutableStateOf(false) }
-    var showCategoryDialog by rememberSaveable { mutableStateOf(false) }
+    var showCategoryManager by rememberSaveable { mutableStateOf(false) }
+    var reorderMode by rememberSaveable { mutableStateOf(false) }
     var deletingAccount by remember { mutableStateOf<AccountItem?>(null) }
 
     val selectedCat = state.selectedCategoryId
-    val filteredAccounts = remember(state.accounts, state.config.categories, selectedCat) {
-        if (selectedCat == null) {
-            state.accounts
-        } else {
-            val cat = state.config.categories.firstOrNull { it.id == selectedCat }
-            val ids = cat?.accountIds?.toSet() ?: emptySet()
-            state.accounts.filter { it.slotId in ids }
-        }
+    val orderedCategories = remember(state.config.categories) {
+        ConfigStore.orderedCategoriesFlat(state.config.categories)
+    }
+    val filteredAccounts = remember(state.accounts, state.config, selectedCat) {
+        ConfigStore.orderedAccounts(state.accounts, state.config, selectedCat)
     }
 
     Scaffold(
@@ -108,14 +113,27 @@ fun AccountsScreen(
                     )
                 },
                 actions = {
-                    IconButton(onClick = { showCategoryDialog = true }) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Buat kategori baru")
+                    if (filteredAccounts.size > 1) {
+                        IconButton(onClick = { reorderMode = !reorderMode }) {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapVert,
+                                contentDescription = if (reorderMode) "Selesai mengurutkan" else "Urutkan posisi akun",
+                                tint = if (reorderMode) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                    IconButton(onClick = { showCategoryManager = true }) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Pengaturan kategori")
                     }
                 },
             )
         },
         floatingActionButton = {
-            if (state.accounts.size < MuseConstants.SLOTS.size) {
+            if (!reorderMode && state.accounts.size < MuseConstants.SLOTS.size) {
                 FloatingActionButton(
                     onClick = {
                         editingAccount = null
@@ -132,7 +150,6 @@ fun AccountsScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // Compact typographic metrics strip (no hero-card boilerplate)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -162,12 +179,40 @@ fun AccountsScreen(
                     onClick = { vm.selectCategoryFilter(null) },
                     label = { Text("Semua (${state.accounts.size})") },
                 )
-                for (cat in state.config.categories) {
+                for ((cat, depth) in orderedCategories) {
+                    val prefix = if (depth > 0) "└ " else ""
                     FilterChip(
                         selected = selectedCat == cat.id,
                         onClick = { vm.selectCategoryFilter(if (selectedCat == cat.id) null else cat.id) },
-                        label = { Text("${cat.name} (${cat.accountIds.size})") },
+                        label = { Text("$prefix${cat.name} (${cat.accountIds.size})") },
                     )
+                }
+            }
+
+            if (reorderMode && filteredAccounts.size > 1) {
+                val scopeLabel = if (selectedCat == null) {
+                    "Semua"
+                } else {
+                    state.config.categories.firstOrNull { it.id == selectedCat }?.name ?: "Kategori"
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Urutkan ($scopeLabel): ketuk ▲ / ▼",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        TextButton(onClick = { reorderMode = false }) {
+                            Text("Selesai")
+                        }
+                    }
                 }
             }
 
@@ -182,7 +227,7 @@ fun AccountsScreen(
                         text = if (state.accounts.isEmpty()) {
                             "Belum ada akun Muse. Ketuk + untuk menambah akun pertama dengan sesi terisolasi."
                         } else {
-                            "Belum ada akun di kategori ini."
+                            "Belum ada akun di kategori ini. Ketuk ikon folder di kanan atas untuk memilih anggota kategori."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -194,12 +239,12 @@ fun AccountsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(filteredAccounts, key = { it.slotId }) { acc ->
+                    itemsIndexed(filteredAccounts, key = { _, acc -> acc.slotId }) { index, acc ->
                         val expanded = state.config.sidebar.expandedDetailsByAccountId[acc.slotId] ?: false
                         val runtime = state.runtimeStatuses[acc.slotId] ?: AccountRuntimeStatus.Unloaded
                         AccountListRow(
                             account = acc,
-                            categories = state.config.categories,
+                            categories = orderedCategories.map { it.first },
                             isActive = state.activeSlotId == acc.slotId,
                             expanded = expanded,
                             runtimeStatus = runtime,
@@ -213,6 +258,11 @@ fun AccountsScreen(
                             onToggleCategory = { catId, member ->
                                 vm.toggleAccountInCategory(acc.slotId, catId, member)
                             },
+                            reorderMode = reorderMode,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < filteredAccounts.lastIndex,
+                            onMoveUp = { vm.moveAccountOrder(acc.slotId, -1, selectedCat) },
+                            onMoveDown = { vm.moveAccountOrder(acc.slotId, 1, selectedCat) },
                         )
                     }
                 }
@@ -238,37 +288,19 @@ fun AccountsScreen(
         }
     }
 
-    if (showCategoryDialog) {
-        var catName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showCategoryDialog = false },
-            title = { Text("Buat Kategori") },
-            text = {
-                OutlinedTextField(
-                    value = catName,
-                    onValueChange = { catName = it },
-                    label = { Text("Nama kategori") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        vm.createCategory(catName)
-                        showCategoryDialog = false
-                    },
-                    enabled = catName.isNotBlank(),
-                ) {
-                    Text("Simpan")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCategoryDialog = false }) {
-                    Text("Batal")
-                }
-            },
-        )
+    if (showCategoryManager) {
+        ModalBottomSheet(onDismissRequest = { showCategoryManager = false }) {
+            CategoryManagerSheet(
+                categoriesFlat = orderedCategories,
+                allCategories = state.config.categories,
+                accounts = ConfigStore.orderedAccounts(state.accounts, state.config, null),
+                onCreateCategory = { name, parentId -> vm.createCategory(name, parentId) },
+                onRenameCategory = { catId, name, parentId -> vm.renameCategory(catId, name, parentId) },
+                onMoveCategory = { catId, delta -> vm.moveCategoryOrder(catId, delta) },
+                onSetMembers = { catId, members -> vm.setCategoryMembers(catId, members) },
+                onDeleteCategory = { catId -> vm.deleteCategory(catId) },
+            )
+        }
     }
 
     deletingAccount?.let { target ->
@@ -292,6 +324,304 @@ fun AccountsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deletingAccount = null }) {
+                    Text("Batal")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CategoryManagerSheet(
+    categoriesFlat: List<Pair<CategoryItem, Int>>,
+    allCategories: List<CategoryItem>,
+    accounts: List<AccountItem>,
+    onCreateCategory: (name: String, parentId: String?) -> Unit,
+    onRenameCategory: (categoryId: String, newName: String, parentId: String?) -> Unit,
+    onMoveCategory: (categoryId: String, delta: Int) -> Unit,
+    onSetMembers: (categoryId: String, slotIds: List<String>) -> Unit,
+    onDeleteCategory: (categoryId: String) -> Unit,
+) {
+    var editingCat by remember { mutableStateOf<CategoryItem?>(null) }
+    var showCatForm by remember { mutableStateOf(false) }
+    var memberPickerCat by remember { mutableStateOf<CategoryItem?>(null) }
+    var deletingCat by remember { mutableStateOf<CategoryItem?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Pengaturan Kategori", style = MaterialTheme.typography.titleMedium)
+            Button(
+                onClick = {
+                    editingCat = null
+                    showCatForm = true
+                },
+                modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Tambah")
+            }
+        }
+
+        if (categoriesFlat.isEmpty()) {
+            Text(
+                text = "Belum ada kategori. Ketuk Tambah untuk mengelompokkan akun Muse Anda.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(categoriesFlat, key = { _, pair -> pair.first.id }) { _, (cat, depth) ->
+                    val siblings = allCategories
+                        .filter { it.parentId == cat.parentId }
+                        .sortedWith(compareBy<CategoryItem> { it.order }.thenBy { it.name })
+                    val sibIdx = siblings.indexOfFirst { it.id == cat.id }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = (depth * 14).dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = cat.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${cat.accountIds.size} akun",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = { onMoveCategory(cat.id, -1) },
+                                enabled = sibIdx > 0,
+                            ) {
+                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Naikkan posisi kategori")
+                            }
+                            IconButton(
+                                onClick = { onMoveCategory(cat.id, 1) },
+                                enabled = sibIdx in 0 until siblings.lastIndex,
+                            ) {
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Turunkan posisi kategori")
+                            }
+                            IconButton(onClick = { memberPickerCat = cat }) {
+                                Icon(Icons.Rounded.Group, contentDescription = "Pilih anggota kategori")
+                            }
+                            IconButton(onClick = {
+                                editingCat = cat
+                                showCatForm = true
+                            }) {
+                                Icon(Icons.Rounded.Edit, contentDescription = "Ubah kategori")
+                            }
+                            IconButton(onClick = { deletingCat = cat }) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Hapus kategori",
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+    }
+
+    if (showCatForm) {
+        val current = editingCat
+        var name by remember(current) { mutableStateOf(current?.name.orEmpty()) }
+        var parentId by remember(current) { mutableStateOf(current?.parentId) }
+        val eligibleParents = remember(allCategories, current) {
+            if (current == null) {
+                allCategories
+            } else {
+                // Exclude self and descendants to prevent cycles
+                val descendants = mutableSetOf(current.id)
+                var changed = true
+                while (changed) {
+                    changed = false
+                    for (c in allCategories) {
+                        if (c.parentId in descendants && descendants.add(c.id)) {
+                            changed = true
+                        }
+                    }
+                }
+                allCategories.filterNot { it.id in descendants }
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showCatForm = false },
+            title = { Text(if (current == null) "Buat Kategori" else "Edit Kategori") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { if (it.length <= 40) name = it },
+                        label = { Text("Nama kategori") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (eligibleParents.isNotEmpty()) {
+                        Text("Kategori induk (opsional):", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            FilterChip(
+                                selected = parentId == null,
+                                onClick = { parentId = null },
+                                label = { Text("Utama (Root)") },
+                            )
+                            for (p in eligibleParents) {
+                                FilterChip(
+                                    selected = parentId == p.id,
+                                    onClick = { parentId = if (parentId == p.id) null else p.id },
+                                    label = { Text(p.name) },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (current == null) {
+                            onCreateCategory(name, parentId)
+                        } else {
+                            onRenameCategory(current.id, name, parentId)
+                        }
+                        showCatForm = false
+                    },
+                    enabled = name.isNotBlank(),
+                ) {
+                    Text("Simpan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCatForm = false }) {
+                    Text("Batal")
+                }
+            },
+        )
+    }
+
+    memberPickerCat?.let { targetCat ->
+        var checkedIds by remember(targetCat.id) { mutableStateOf(targetCat.accountIds.toSet()) }
+        AlertDialog(
+            onDismissRequest = { memberPickerCat = null },
+            title = { Text("Anggota \"${targetCat.name}\"") },
+            text = {
+                if (accounts.isEmpty()) {
+                    Text("Belum ada akun Muse.")
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        for (acc in accounts) {
+                            val checked = acc.slotId in checkedIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        checkedIds = if (checked) checkedIds - acc.slotId else checkedIds + acc.slotId
+                                    }
+                                    .padding(vertical = 4.dp),
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChecked ->
+                                        checkedIds = if (isChecked) checkedIds + acc.slotId else checkedIds - acc.slotId
+                                    },
+                                )
+                                Column {
+                                    Text(acc.name, style = MaterialTheme.typography.bodyMedium)
+                                    if (acc.note.isNotBlank()) {
+                                        Text(
+                                            text = acc.note,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val orderedSelection = accounts.map { it.slotId }.filter { it in checkedIds }
+                        onSetMembers(targetCat.id, orderedSelection)
+                        memberPickerCat = null
+                    },
+                ) {
+                    Text("Simpan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { memberPickerCat = null }) {
+                    Text("Batal")
+                }
+            },
+        )
+    }
+
+    deletingCat?.let { targetCat ->
+        AlertDialog(
+            onDismissRequest = { deletingCat = null },
+            title = { Text("Hapus kategori \"${targetCat.name}\"?") },
+            text = {
+                Text("Akun Muse dan sesi login di dalamnya tetap aman dan tidak akan dihapus.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteCategory(targetCat.id)
+                        deletingCat = null
+                    },
+                ) {
+                    Text("Hapus")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingCat = null }) {
                     Text("Batal")
                 }
             },
@@ -330,6 +660,11 @@ internal fun AccountListRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onToggleCategory: (String, Boolean) -> Unit,
+    reorderMode: Boolean = false,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
 ) {
     val slotNum = account.slotId.removePrefix("acc-").toIntOrNull()?.minus(1)?.coerceAtLeast(0) ?: 0
     val colorIdx = if (account.colorIndex in MuseConstants.AVATAR_COLORS.indices) {
@@ -363,7 +698,7 @@ internal fun AccountListRow(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onOpen),
+                    .clickable(enabled = !reorderMode, onClick = onOpen),
             ) {
                 Box(
                     modifier = Modifier
@@ -395,15 +730,30 @@ internal fun AccountListRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = onToggleExpand) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (expanded) "Sembunyikan detail" else "Tampilkan detail",
-                    )
+                if (reorderMode) {
+                    IconButton(onClick = onMoveUp, enabled = canMoveUp) {
+                        Icon(
+                            Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = "Geser ${account.name} ke atas",
+                        )
+                    }
+                    IconButton(onClick = onMoveDown, enabled = canMoveDown) {
+                        Icon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Geser ${account.name} ke bawah",
+                        )
+                    }
+                } else {
+                    IconButton(onClick = onToggleExpand) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (expanded) "Sembunyikan detail" else "Tampilkan detail",
+                        )
+                    }
                 }
             }
 
-            AnimatedVisibility(visible = expanded) {
+            AnimatedVisibility(visible = expanded && !reorderMode) {
                 Column(
                     modifier = Modifier.padding(top = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -488,6 +838,7 @@ private fun AccountFormSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

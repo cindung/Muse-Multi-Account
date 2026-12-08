@@ -168,4 +168,48 @@ class ConfigStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun accountReorderingAndCategoryManagementPersistCleanly() {
+        val dir = Files.createTempDirectory("muse-android-cat-order-").toFile()
+        try {
+            val store = ConfigStore(dir)
+            val a1 = store.addAccount("Turrex").getOrThrow()
+            val a2 = store.addAccount("Aksara").getOrThrow()
+            val a3 = store.addAccount("Citra").getOrThrow()
+
+            // Move a3 to top globally
+            assertTrue(store.moveAccount(a3.slotId, -1, null))
+            assertTrue(store.moveAccount(a3.slotId, -1, null))
+            val globalOrder = ConfigStore.orderedAccounts(store.loadAccounts(), store.getConfig(), null).map { it.slotId }
+            assertEquals(listOf(a3.slotId, a1.slotId, a2.slotId), globalOrder)
+
+            // Create nested categories & reorder siblings
+            val rootA = store.createCategory("Tim Inti")!!
+            val rootB = store.createCategory("Produksi")!!
+            val child = store.createCategory("Reels", parentId = rootB.id)!!
+
+            store.setCategoryMembers(rootA.id, listOf(a1.slotId, a2.slotId))
+            assertTrue(store.moveAccount(a2.slotId, -1, rootA.id))
+            val catOrder = ConfigStore.orderedAccounts(store.loadAccounts(), store.getConfig(), rootA.id).map { it.slotId }
+            assertEquals(listOf(a2.slotId, a1.slotId), catOrder)
+            // Global order stayed independent
+            assertEquals(
+                listOf(a3.slotId, a1.slotId, a2.slotId),
+                ConfigStore.orderedAccounts(store.loadAccounts(), store.getConfig(), null).map { it.slotId },
+            )
+
+            // Rename & move sibling category
+            assertTrue(store.renameCategory(rootB.id, "Produksi Video", null, updateParent = true))
+            assertFalse(store.renameCategory(rootB.id, "Self Cycle", child.id, updateParent = true))
+            assertTrue(store.moveCategoryOrder(rootB.id, -1))
+
+            val reloaded = ConfigStore(dir)
+            val flatNames = ConfigStore.orderedCategoriesFlat(reloaded.getConfig().categories)
+                .map { it.first.name to it.second }
+            assertEquals(listOf("Produksi Video" to 0, "Reels" to 1, "Tim Inti" to 0), flatNames)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
