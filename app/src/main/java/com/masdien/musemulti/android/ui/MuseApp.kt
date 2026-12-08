@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.masdien.musemulti.android.AppDestination
 import com.masdien.musemulti.android.MuseUiState
 import com.masdien.musemulti.android.MuseViewModel
+import com.masdien.musemulti.android.data.AppUpdateState
 import com.masdien.musemulti.android.ui.screens.AccountsScreen
 import com.masdien.musemulti.android.ui.screens.DiscussionScreen
 import com.masdien.musemulti.android.ui.screens.MuseWorkspaceScreen
@@ -53,6 +54,8 @@ fun MuseApp(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 840.dp
         val hideBottomBar = state.destination == AppDestination.MUSE && state.accounts.isNotEmpty()
+        val hasUpdate = state.updateState is AppUpdateState.Available ||
+            state.updateState is AppUpdateState.ReadyToInstall
 
         Scaffold(
             contentWindowInsets = WindowInsets(0),
@@ -64,6 +67,7 @@ fun MuseApp(
                         current = state.destination,
                         unreadDiscussion = state.slackUnreadCount,
                         accountCount = state.accounts.size,
+                        hasUpdate = hasUpdate,
                         onSelect = vm::setDestination,
                     )
                 }
@@ -79,6 +83,7 @@ fun MuseApp(
                         current = state.destination,
                         unreadDiscussion = state.slackUnreadCount,
                         accountCount = state.accounts.size,
+                        hasUpdate = hasUpdate,
                         onSelect = vm::setDestination,
                     )
                 }
@@ -100,6 +105,7 @@ internal fun MuseBottomBar(
     current: AppDestination,
     unreadDiscussion: Int,
     accountCount: Int,
+    hasUpdate: Boolean = false,
     onSelect: (AppDestination) -> Unit,
 ) {
     NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
@@ -151,7 +157,11 @@ internal fun MuseBottomBar(
         NavigationBarItem(
             selected = current == AppDestination.SETTINGS,
             onClick = { onSelect(AppDestination.SETTINGS) },
-            icon = { Icon(Icons.Rounded.Settings, contentDescription = "Pengaturan") },
+            icon = {
+                BadgedBox(badge = { if (hasUpdate) Badge() }) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Pengaturan")
+                }
+            },
             label = { Text("Setelan") },
         )
     }
@@ -162,6 +172,7 @@ private fun MuseNavRail(
     current: AppDestination,
     unreadDiscussion: Int,
     accountCount: Int,
+    hasUpdate: Boolean = false,
     onSelect: (AppDestination) -> Unit,
 ) {
     NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
@@ -213,7 +224,11 @@ private fun MuseNavRail(
         NavigationRailItem(
             selected = current == AppDestination.SETTINGS,
             onClick = { onSelect(AppDestination.SETTINGS) },
-            icon = { Icon(Icons.Rounded.Settings, contentDescription = "Pengaturan") },
+            icon = {
+                BadgedBox(badge = { if (hasUpdate) Badge() }) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Pengaturan")
+                }
+            },
             label = { Text("Setelan") },
         )
     }

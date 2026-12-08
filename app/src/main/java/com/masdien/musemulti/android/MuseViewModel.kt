@@ -9,6 +9,8 @@ import androidx.webkit.WebViewFeature
 import com.masdien.musemulti.android.data.AccountItem
 import com.masdien.musemulti.android.data.AccountRuntimeStatus
 import com.masdien.musemulti.android.data.AppConfig
+import com.masdien.musemulti.android.data.AppUpdateManager
+import com.masdien.musemulti.android.data.AppUpdateState
 import com.masdien.musemulti.android.data.BackupParseResult
 import com.masdien.musemulti.android.data.ConfigStore
 import com.masdien.musemulti.android.data.EncryptedTokenStore
@@ -21,6 +23,7 @@ import com.masdien.musemulti.android.data.SlackReaction
 import com.masdien.musemulti.android.data.SlackRealtimeClient
 import com.masdien.musemulti.android.data.SlackRealtimeEvent
 import com.masdien.musemulti.android.data.SlackSender
+import com.masdien.musemulti.android.data.UpdateCheckResult
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -60,11 +63,13 @@ data class MuseUiState(
     val threadMessages: List<SlackMessage> = emptyList(),
     val threadLoading: Boolean = false,
     val threadSending: Boolean = false,
+    val updateState: AppUpdateState = AppUpdateState.Idle,
 )
 
 class MuseViewModel(application: Application) : AndroidViewModel(application) {
     private val store = ConfigStore(File(application.filesDir, "muse_config"))
     private val tokenStore = EncryptedTokenStore(application)
+    private val updateManager = AppUpdateManager(application.cacheDir)
     private val slackClient = SlackRealtimeClient(tokenStore) { event ->
         handleRealtimeEvent(event)
     }
@@ -97,6 +102,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
             slackClient.connectSocket()
             loadSlackChannelsAndMessages()
         }
+        checkForUpdates(force = false)
     }
 
     fun getOrCreateWebView(slotId: String, factory: () -> WebView): WebView {
@@ -230,6 +236,70 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     fun savePillPosition(fx: Float, fy: Float) {
         val updated = store.setPillPosition(fx, fy)
         _uiState.update { it.copy(config = updated) }
+    }
+
+    // ---- App Update (GitHub Releases) ----
+
+    fun checkForUpdates(force: Boolean) {
+        val current = _uiState.value.updateState
+        if (current is AppUpdateState.Checking || current is AppUpdateState.Downloading) return
+        if (force) {
+            _uiState.update { it.copy(updateState = AppUpdateState.Checking) }
+        }
+        viewModelScope.launch {
+            when (val res = updateManager.checkLatestRelease(BuildConfig.VERSION_NAME, force = force)) {
+                is UpdateCheckResult.NotDue -> Unit
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _uiState.update { it.copy(updateState = AppUpdateState.Available(res.info)) }
+                    _snackbarEvents.tryEmit("Update tersedia: ${res.info.tag}")
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    if (force) {
+                        _uiState.update {
+                            it.copy(updateState = AppUpdateState.UpToDate(BuildConfig.VERSION_NAME, res.checkedAtMs))
+                        }
+                    }
+                }
+                is UpdateCheckResult.Failed -> {
+                    if (force) {
+                        _uiState.update { it.copy(updateState = AppUpdateState.Error(res.message)) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadPendingUpdate() {
+        val avail = _uiState.value.updateState as? AppUpdateState.Available ?: return
+        val info = avail.info
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(updateState = AppUpdateState.Downloading(info, progressPct = 0, downloadedBytes = 0L, totalBytes = info.apkSizeBytes))
+            }
+            runCatching {
+                updateManager.downloadApk(info) { pct, downloaded, total ->
+                    _uiState.update { st ->
+                        st.copy(
+                            updateState = AppUpdateState.Downloading(
+                                info = info,
+                                progressPct = pct,
+                                downloadedBytes = downloaded,
+                                totalBytes = total,
+                            ),
+                        )
+                    }
+                }
+            }.onSuccess { apkFile ->
+                _uiState.update {
+                    it.copy(updateState = AppUpdateState.ReadyToInstall(info, apkFile.absolutePath))
+                }
+                _snackbarEvents.tryEmit("Update ${info.tag} selesai diunduh. Buka Setelan untuk memasang.")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(updateState = AppUpdateState.Error(err.message ?: "Gagal mengunduh APK update."))
+                }
+            }
+        }
     }
 
     // ---- Backup & Restore (Compatible with Windows Desktop) ----

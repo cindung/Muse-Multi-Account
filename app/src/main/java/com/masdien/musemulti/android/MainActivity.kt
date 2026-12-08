@@ -17,7 +17,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MuseViewModel = viewModel()
             val state by vm.uiState.collectAsState()
-            MuseMultiAccountTheme(themeMode = state.config.theme) {
+            MuseMultiAccountTheme(
+                themeMode = state.config.theme,
+                forceDarkSystemBars = state.destination == AppDestination.MUSE && state.accounts.isNotEmpty(),
+            ) {
                 MuseApp(vm = vm, state = state)
             }
         }

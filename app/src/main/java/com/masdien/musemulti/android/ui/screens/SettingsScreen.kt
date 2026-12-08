@@ -1,23 +1,31 @@
 package com.masdien.musemulti.android.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -31,14 +39,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.masdien.musemulti.android.BuildConfig
 import com.masdien.musemulti.android.MuseUiState
 import com.masdien.musemulti.android.MuseViewModel
+import com.masdien.musemulti.android.data.AppUpdateManager
+import com.masdien.musemulti.android.data.AppUpdateState
 import com.masdien.musemulti.android.data.BackupParseResult
 import com.masdien.musemulti.android.data.MuseConstants
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -53,6 +66,7 @@ fun SettingsScreen(
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
     var pendingImportSummary by remember { mutableStateOf<BackupParseResult.Success?>(null) }
     var backupFeedback by remember { mutableStateOf("") }
+    var installPermissionNotice by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -172,7 +186,148 @@ fun SettingsScreen(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // 3. Keamanan & Tentang
+            // 3. Pembaruan Aplikasi (GitHub Releases)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Pembaruan Aplikasi", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Versi terpasang: v${BuildConfig.VERSION_NAME} • Sumber: github.com/${AppUpdateManager.GITHUB_REPO}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                when (val upd = state.updateState) {
+                    is AppUpdateState.Idle -> {
+                        OutlinedButton(
+                            onClick = { vm.checkForUpdates(force = true) },
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text("Periksa Update")
+                        }
+                    }
+                    is AppUpdateState.Checking -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = "Memeriksa pembaruan di GitHub…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    is AppUpdateState.UpToDate -> {
+                        Text(
+                            text = "Aplikasi sudah memakai versi terbaru (v${upd.currentVersion}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        OutlinedButton(
+                            onClick = { vm.checkForUpdates(force = true) },
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text("Periksa Lagi")
+                        }
+                    }
+                    is AppUpdateState.Available -> {
+                        Text(
+                            text = "Versi baru tersedia: ${upd.info.tag}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (upd.info.releaseNotes.isNotBlank()) {
+                            Text(
+                                text = upd.info.releaseNotes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (upd.info.apkDownloadUrl != null) {
+                            Button(
+                                onClick = { vm.downloadPendingUpdate() },
+                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                            ) {
+                                Text("Unduh di Latar Belakang")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.info.htmlUrl)))
+                                },
+                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                            ) {
+                                Text("Buka Halaman Rilis")
+                            }
+                        }
+                    }
+                    is AppUpdateState.Downloading -> {
+                        LinearProgressIndicator(
+                            progress = { (upd.progressPct / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "Mengunduh ${upd.info.tag} (${upd.progressPct}%)… Anda tetap bisa memakai Muse sambil menunggu.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    is AppUpdateState.ReadyToInstall -> {
+                        Text(
+                            text = "Unduhan ${upd.info.tag} selesai. Semua akun & sesi login tetap aman.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (installPermissionNotice) {
+                            Text(
+                                text = "Aktifkan izin 'Instal aplikasi tidak dikenal' untuk Muse Multi-Account, lalu ketuk Pasang Update lagi.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                if (context.packageManager.canRequestPackageInstalls()) {
+                                    installPermissionNotice = false
+                                    context.startActivity(
+                                        AppUpdateManager.buildInstallIntent(context, File(upd.apkPath)),
+                                    )
+                                } else {
+                                    installPermissionNotice = true
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                            Uri.parse("package:${context.packageName}"),
+                                        ),
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text("Pasang Update")
+                        }
+                    }
+                    is AppUpdateState.Error -> {
+                        Text(
+                            text = upd.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        OutlinedButton(
+                            onClick = { vm.checkForUpdates(force = true) },
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text("Coba Periksa Lagi")
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 4. Keamanan & Tentang
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = RoundedCornerShape(12.dp),

@@ -22,6 +22,7 @@ val MuseShapes = Shapes(
 @Composable
 fun MuseMultiAccountTheme(
     themeMode: String = "system",
+    forceDarkSystemBars: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -31,6 +32,7 @@ fun MuseMultiAccountTheme(
         else -> systemDark
     }
     val colorScheme = if (useDark) MuseDarkColorScheme else MuseLightColorScheme
+    val darkSystemBars = useDark || forceDarkSystemBars
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -39,8 +41,8 @@ fun MuseMultiAccountTheme(
             val window = activity?.window
             if (window != null) {
                 val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = !useDark
-                controller.isAppearanceLightNavigationBars = !useDark
+                controller.isAppearanceLightStatusBars = !darkSystemBars
+                controller.isAppearanceLightNavigationBars = !darkSystemBars
             }
         }
     }

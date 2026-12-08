@@ -94,8 +94,15 @@ import com.masdien.musemulti.android.MuseUiState
 import com.masdien.musemulti.android.MuseViewModel
 import com.masdien.musemulti.android.data.AccountItem
 import com.masdien.musemulti.android.data.AccountRuntimeStatus
+import com.masdien.musemulti.android.data.AppUpdateState
 import com.masdien.musemulti.android.data.MuseConstants
 import kotlin.math.roundToInt
+
+private val MUSE_CANVAS_DARK = Color(0xFF121212)
+private val PILL_SURFACE_DARK = Color(0xE61F2229)
+private val PILL_TEXT_LIGHT = Color(0xFFF3F4F6)
+private val PILL_ICON_LIGHT = Color(0xB3F3F4F6)
+private val PILL_BORDER_LIGHT = Color(0x33FFFFFF)
 
 private val ALLOWED_REMOTE_HOSTS = setOf(
     "muse.ai",
@@ -206,7 +213,7 @@ fun MuseWorkspaceScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .background(MUSE_CANVAS_DARK)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
@@ -343,12 +350,18 @@ fun MuseWorkspaceScreen(
     }
 
     if (showQuickSwitcher && activeAcc != null) {
+        val updateNotice = when (val upd = state.updateState) {
+            is AppUpdateState.Available -> "Update ${upd.info.tag} tersedia — buka Setelan"
+            is AppUpdateState.ReadyToInstall -> "Update ${upd.info.tag} siap dipasang — buka Setelan"
+            else -> null
+        }
         ModalBottomSheet(onDismissRequest = { showQuickSwitcher = false }) {
             QuickSwitcherSheetContent(
                 activeAccount = activeAcc,
                 accounts = state.accounts,
                 runtimeStatuses = state.runtimeStatuses,
                 unreadDiscussion = state.slackUnreadCount,
+                updateNotice = updateNotice,
                 onReload = {
                     vm.reloadWebView(activeAcc.slotId)
                     showQuickSwitcher = false
@@ -410,10 +423,10 @@ private fun FloatingAccountPill(
             .clip(RoundedCornerShape(50))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+        color = PILL_SURFACE_DARK,
         tonalElevation = 4.dp,
         shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        border = BorderStroke(1.dp, PILL_BORDER_LIGHT),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -430,6 +443,7 @@ private fun FloatingAccountPill(
                 text = name,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
+                color = PILL_TEXT_LIGHT,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -444,7 +458,7 @@ private fun FloatingAccountPill(
             Icon(
                 imageVector = Icons.Rounded.UnfoldMore,
                 contentDescription = "Ganti akun atau menu",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = PILL_ICON_LIGHT,
                 modifier = Modifier.size(15.dp),
             )
         }
@@ -457,6 +471,7 @@ private fun QuickSwitcherSheetContent(
     accounts: List<AccountItem>,
     runtimeStatuses: Map<String, AccountRuntimeStatus>,
     unreadDiscussion: Int,
+    updateNotice: String? = null,
     onReload: () -> Unit,
     onOpenBrowser: () -> Unit,
     onNavigate: (AppDestination) -> Unit,
@@ -546,6 +561,22 @@ private fun QuickSwitcherSheetContent(
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        if (!updateNotice.isNullOrEmpty()) {
+            Surface(
+                onClick = { onNavigate(AppDestination.SETTINGS) },
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = updateNotice,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                )
+            }
+        }
 
         Text(
             text = "Pindah Akun Muse",
