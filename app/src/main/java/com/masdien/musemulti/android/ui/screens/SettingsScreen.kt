@@ -1,7 +1,9 @@
 package com.masdien.musemulti.android.ui.screens
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,9 +29,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -38,18 +42,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import com.masdien.musemulti.android.BuildConfig
+import com.masdien.musemulti.android.MainActivity
 import com.masdien.musemulti.android.MuseUiState
 import com.masdien.musemulti.android.MuseViewModel
 import com.masdien.musemulti.android.data.AppUpdateManager
 import com.masdien.musemulti.android.data.AppUpdateState
 import com.masdien.musemulti.android.data.BackupParseResult
+import com.masdien.musemulti.android.data.DiscussionNotifyWorker
 import com.masdien.musemulti.android.data.MuseConstants
 import java.io.File
 import java.text.SimpleDateFormat
@@ -67,6 +75,17 @@ fun SettingsScreen(
     var pendingImportSummary by remember { mutableStateOf<BackupParseResult.Success?>(null) }
     var backupFeedback by remember { mutableStateOf("") }
     var installPermissionNotice by remember { mutableStateOf(false) }
+    var showSnippetsSheet by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            vm.setDiscussionNotificationsEnabled(true)
+        } else {
+            vm.showMessage("Izin notifikasi ditolak sistem; notifikasi Ruang Diskusi tetap OFF.")
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -187,6 +206,140 @@ fun SettingsScreen(
                         text = backupFeedback,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 2b. Sinkronisasi Konfigurasi via Google Drive
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Sinkronisasi Konfigurasi via Google Drive", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Simpan atau tarik daftar akun, kategori, urutan, dan prompt cepat lewat file ${MuseConstants.CONFIG_SYNC_FILENAME} di Google Drive Anda (tanpa sesi login/cookies).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { vm.uploadConfigToDrive() },
+                        enabled = state.driveConfig.connected && !state.driveSyncBusy,
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text("Simpan ke Drive")
+                    }
+                    Button(
+                        onClick = { vm.fetchConfigFromDriveForPreview() },
+                        enabled = state.driveConfig.connected && !state.driveSyncBusy,
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text("Tarik dari Drive")
+                    }
+                }
+                if (!state.driveConfig.connected) {
+                    Text(
+                        text = "Hubungkan Google Drive di tab Diskusi terlebih dahulu untuk memakai sinkronisasi awan.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (state.driveSyncBusy) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("Menghubungi Google Drive…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (state.driveSyncFeedback.isNotEmpty()) {
+                    Text(
+                        text = state.driveSyncFeedback,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 2c. Perpustakaan Prompt Cepat
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Perpustakaan Prompt Cepat (Snippet)", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Simpan template perintah agar mudah disalin saat chat di Muse.ai atau dikirim ke Ruang Diskusi.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = { showSnippetsSheet = true },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text("Kelola Prompt Cepat (${state.config.snippets.size} template)")
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 2d. Notifikasi & Keamanan (Default OFF)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Notifikasi & Kunci Aplikasi", style = MaterialTheme.typography.titleSmall)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Notifikasi Ruang Diskusi", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Cek pesan baru di BRIDGE.json secara berkala di latar belakang (default OFF).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.config.discussionNotificationsEnabled,
+                        onCheckedChange = { enable ->
+                            if (!enable) {
+                                vm.setDiscussionNotificationsEnabled(false)
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !DiscussionNotifyWorker.hasNotificationPermission(context)
+                            ) {
+                                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                vm.setDiscussionNotificationsEnabled(true)
+                            }
+                        },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Kunci Sidik Jari / PIN HP", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Minta sidik jari atau kunci layar HP saat aplikasi dibuka (default OFF).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.config.appLockEnabled,
+                        onCheckedChange = { enable ->
+                            if (!enable) {
+                                vm.setAppLockEnabled(false)
+                            } else {
+                                val act = context as? FragmentActivity
+                                if (act != null && !MainActivity.canAuthenticateDevice(act)) {
+                                    vm.showMessage("Aktifkan sidik jari / PIN layar HP di Setelan Android terlebih dahulu.")
+                                } else {
+                                    vm.setAppLockEnabled(true)
+                                }
+                            }
+                        },
                     )
                 }
             }
@@ -404,5 +557,40 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+
+    val driveSummary = state.pendingDriveSyncSummary
+    if (driveSummary != null) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissDriveConfigPreview() },
+            title = { Text("Terapkan Konfigurasi dari Drive?") },
+            text = {
+                Text(
+                    "Pulihkan ${driveSummary.accountCount} akun, ${driveSummary.categoryCount} kategori, dan ${driveSummary.snippetCount} prompt cepat dari Google Drive?\n\nSesi login WebView dan koneksi Google Drive tidak akan diubah.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = { vm.confirmApplyDriveConfigSync() }) {
+                    Text("Terapkan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissDriveConfigPreview() }) {
+                    Text("Batal")
+                }
+            },
+        )
+    }
+
+    if (showSnippetsSheet) {
+        ModalBottomSheet(onDismissRequest = { showSnippetsSheet = false }) {
+            SnippetsSheetContent(
+                snippets = state.config.snippets,
+                onAddSnippet = vm::addSnippet,
+                onUpdateSnippet = vm::updateSnippet,
+                onDeleteSnippet = vm::deleteSnippet,
+                onCopyToast = { msg -> vm.showMessage(msg) },
+            )
+        }
     }
 }

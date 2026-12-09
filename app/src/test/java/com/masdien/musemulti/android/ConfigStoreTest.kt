@@ -262,4 +262,60 @@ class ConfigStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun snippetsLifecycleDefaultTogglesOffAndBackupCompatibilityWork() {
+        val dir = Files.createTempDirectory("muse-android-snippets-").toFile()
+        val dstDir = Files.createTempDirectory("muse-android-snippets-dst-").toFile()
+        try {
+            val store = ConfigStore(dir)
+            val initialCfg = store.getConfig()
+            assertFalse(initialCfg.appLockEnabled)
+            assertFalse(initialCfg.discussionNotificationsEnabled)
+            assertTrue(initialCfg.snippets.isEmpty())
+
+            val s1 = store.addSnippet("  Brief Harian \n", "Buat 3 ide konten.", "  Brief ").getOrThrow()
+            assertEquals("Brief Harian", s1.title)
+            assertEquals("Brief", s1.tag)
+            assertTrue(store.updateSnippet(s1.id, "Brief Updated", "Buat 5 ide konten.", "Reels"))
+            assertEquals(1, store.getConfig().snippets.size)
+            assertEquals("Brief Updated", store.getConfig().snippets[0].title)
+
+            store.setAppLockEnabled(true)
+            store.setDiscussionNotificationsEnabled(true)
+            assertTrue(store.getConfig().appLockEnabled)
+            assertTrue(store.getConfig().discussionNotificationsEnabled)
+
+            val backupJson = store.exportConfigBackupJson("1.0.13")
+            val dstStore = ConfigStore(dstDir)
+            val parsed = dstStore.importConfigBackup(backupJson)
+            assertTrue(parsed is BackupParseResult.Success)
+            val succ = parsed as BackupParseResult.Success
+            assertEquals(1, succ.summary.snippetCount)
+            assertEquals(1, dstStore.getConfig().snippets.size)
+            assertEquals("Buat 5 ide konten.", dstStore.getConfig().snippets[0].body)
+            // Toggles stay OFF by default on newly imported device unless explicitly enabled locally
+            assertFalse(dstStore.getConfig().appLockEnabled)
+            assertFalse(dstStore.getConfig().discussionNotificationsEnabled)
+
+            assertTrue(store.deleteSnippet(s1.id))
+            assertTrue(store.getConfig().snippets.isEmpty())
+
+            // Backward compatibility: older backup JSON without snippets field still imports cleanly
+            val legacyJson = """
+                {
+                  "type": "muse-multi-account-config-backup",
+                  "schemaVersion": 1,
+                  "accounts": [ { "slotId": "acc-01", "name": "Muse" } ],
+                  "config": { "theme": "dark" }
+                }
+            """.trimIndent()
+            val legacyRes = dstStore.importConfigBackup(legacyJson)
+            assertTrue(legacyRes is BackupParseResult.Success)
+            assertEquals(0, (legacyRes as BackupParseResult.Success).summary.snippetCount)
+        } finally {
+            dir.deleteRecursively()
+            dstDir.deleteRecursively()
+        }
+    }
 }

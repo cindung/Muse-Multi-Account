@@ -13,6 +13,8 @@ object MuseConstants {
     const val EXPECTED_GOOGLE_EMAIL = ""
     const val DEFAULT_SENDER_ID = "owner"
     const val MAX_MESSAGE_CHARS = 4000
+    const val MAX_SNIPPETS = 50
+    const val CONFIG_SYNC_FILENAME = "muse-config-sync.json"
     val MESSAGE_KINDS: List<String> = listOf("pengumuman", "perintah", "permintaan", "balasan")
 
     val SLOTS: List<SlotDef> = (1..10).map { i ->
@@ -103,16 +105,27 @@ data class PillPositionConfig(
 )
 
 @Serializable
+data class PromptSnippet(
+    val id: String,
+    val title: String,
+    val body: String,
+    val tag: String = "",
+)
+
+@Serializable
 data class AppConfig(
     val schemaVersion: Int = 2,
     val theme: String = "system",
     val notificationsEnabled: Boolean = false,
+    val discussionNotificationsEnabled: Boolean = false,
+    val appLockEnabled: Boolean = false,
     val tabOrder: List<String> = emptyList(),
     val lastActiveView: String = "accounts",
     val lastActiveSlotId: String? = null,
     val lastActiveCategoryId: String? = null,
     val sidebar: SidebarConfig = SidebarConfig(),
     val categories: List<CategoryItem> = emptyList(),
+    val snippets: List<PromptSnippet> = emptyList(),
     val split: SplitConfig = SplitConfig(),
     val windowBounds: WindowBoundsConfig = WindowBoundsConfig(),
     val pillPosition: PillPositionConfig = PillPositionConfig(),
@@ -135,6 +148,7 @@ data class BackupConfigPayload(
     val tabOrder: List<String> = emptyList(),
     val sidebar: SidebarConfig = SidebarConfig(),
     val categories: List<CategoryItem> = emptyList(),
+    val snippets: List<PromptSnippet> = emptyList(),
     val split: SplitConfig = SplitConfig(),
     val windowBounds: WindowBoundsConfig = WindowBoundsConfig(),
 )
@@ -153,6 +167,7 @@ data class ConfigBackupV1(
 data class BackupSummary(
     val accountCount: Int,
     val categoryCount: Int,
+    val snippetCount: Int = 0,
     val theme: String,
     val splitRatio: Double,
 )

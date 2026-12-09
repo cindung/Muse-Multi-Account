@@ -35,6 +35,29 @@ class ConfigStore(private val baseDir: File) {
     private fun sanitizeCategoryName(raw: String): String =
         raw.replace(Regex("[\\r\\n]+"), " ").trim().take(40)
 
+    private fun sanitizeSnippetTitle(raw: String): String =
+        raw.replace(Regex("[\\r\\n]+"), " ").trim().take(60)
+
+    private fun sanitizeSnippetBody(raw: String): String =
+        raw.replace("\r\n", "\n").trim().take(2000)
+
+    private fun sanitizeSnippetTag(raw: String): String =
+        raw.replace(Regex("[\\r\\n]+"), " ").trim().take(30)
+
+    private fun normalizeSnippets(list: List<PromptSnippet>): List<PromptSnippet> =
+        list.asSequence()
+            .filter { it.id.startsWith("snip-") && sanitizeSnippetTitle(it.title).isNotEmpty() && sanitizeSnippetBody(it.body).isNotEmpty() }
+            .distinctBy { it.id }
+            .take(MuseConstants.MAX_SNIPPETS)
+            .map { s ->
+                s.copy(
+                    title = sanitizeSnippetTitle(s.title),
+                    body = sanitizeSnippetBody(s.body),
+                    tag = sanitizeSnippetTag(s.tag),
+                )
+            }
+            .toList()
+
     fun loadAccounts(): List<AccountItem> = synchronized(lock) {
         readAccountsInternal()
     }
@@ -98,6 +121,7 @@ class ConfigStore(private val baseDir: File) {
             theme = validTheme,
             tabOrder = tabOrder,
             categories = validCats,
+            snippets = normalizeSnippets(cfg.snippets),
             split = SplitConfig(ratio = Math.round(ratio * 10000.0) / 10000.0),
             sidebar = cfg.sidebar.copy(width = cfg.sidebar.width.coerceIn(180, 280)),
             pillPosition = PillPositionConfig(
@@ -400,6 +424,60 @@ class ConfigStore(private val baseDir: File) {
         true
     }
 
+    fun setAppLockEnabled(enabled: Boolean): AppConfig = synchronized(lock) {
+        writeConfigInternal(readConfigInternal().copy(appLockEnabled = enabled))
+    }
+
+    fun setDiscussionNotificationsEnabled(enabled: Boolean): AppConfig = synchronized(lock) {
+        writeConfigInternal(readConfigInternal().copy(discussionNotificationsEnabled = enabled))
+    }
+
+    fun addSnippet(title: String, body: String, tag: String = ""): Result<PromptSnippet> = synchronized(lock) {
+        val cleanTitle = sanitizeSnippetTitle(title)
+        val cleanBody = sanitizeSnippetBody(body)
+        if (cleanTitle.isEmpty()) return Result.failure(IllegalArgumentException("Judul prompt wajib diisi."))
+        if (cleanBody.isEmpty()) return Result.failure(IllegalArgumentException("Isi prompt wajib diisi."))
+        val cfg = readConfigInternal()
+        if (cfg.snippets.size >= MuseConstants.MAX_SNIPPETS) {
+            return Result.failure(IllegalStateException("Maksimal ${MuseConstants.MAX_SNIPPETS} template prompt."))
+        }
+        val bytes = ByteArray(6).also { rng.nextBytes(it) }
+        val hex = bytes.joinToString("") { "%02x".format(it) }
+        val created = PromptSnippet(
+            id = "snip-$hex",
+            title = cleanTitle,
+            body = cleanBody,
+            tag = sanitizeSnippetTag(tag),
+        )
+        writeConfigInternal(cfg.copy(snippets = cfg.snippets + created))
+        Result.success(created)
+    }
+
+    fun updateSnippet(id: String, title: String, body: String, tag: String = ""): Boolean = synchronized(lock) {
+        val cleanTitle = sanitizeSnippetTitle(title)
+        val cleanBody = sanitizeSnippetBody(body)
+        if (cleanTitle.isEmpty() || cleanBody.isEmpty()) return false
+        val cfg = readConfigInternal()
+        val idx = cfg.snippets.indexOfFirst { it.id == id }
+        if (idx < 0) return false
+        val next = cfg.snippets.toMutableList()
+        next[idx] = next[idx].copy(
+            title = cleanTitle,
+            body = cleanBody,
+            tag = sanitizeSnippetTag(tag),
+        )
+        writeConfigInternal(cfg.copy(snippets = next))
+        true
+    }
+
+    fun deleteSnippet(id: String): Boolean = synchronized(lock) {
+        val cfg = readConfigInternal()
+        val next = cfg.snippets.filterNot { it.id == id }
+        if (next.size == cfg.snippets.size) return false
+        writeConfigInternal(cfg.copy(snippets = next))
+        true
+    }
+
     fun exportConfigBackupJson(appVersion: String = "1.0.0"): String = synchronized(lock) {
         val accounts = readAccountsInternal()
         val cfg = readConfigInternal()
@@ -426,6 +504,7 @@ class ConfigStore(private val baseDir: File) {
                 tabOrder = cfg.tabOrder,
                 sidebar = cfg.sidebar,
                 categories = cfg.categories,
+                snippets = cfg.snippets,
                 split = cfg.split,
                 windowBounds = cfg.windowBounds,
             ),
@@ -491,10 +570,12 @@ class ConfigStore(private val baseDir: File) {
         val prunedExpanded = rawCfg.sidebar.expandedDetailsByAccountId.filterKeys { it in seenSlots }
         val theme = if (rawCfg.theme in setOf("dark", "light", "system")) rawCfg.theme else "dark"
         val cleanRatio = rawCfg.split.ratio.coerceIn(0.30, 0.70)
+        val cleanSnippets = normalizeSnippets(rawCfg.snippets)
         val cleanCfg = rawCfg.copy(
             theme = theme,
             tabOrder = filteredOrder,
             categories = prunedCats,
+            snippets = cleanSnippets,
             sidebar = rawCfg.sidebar.copy(
                 width = rawCfg.sidebar.width.coerceIn(180, 280),
                 expandedDetailsByAccountId = prunedExpanded,
@@ -508,6 +589,7 @@ class ConfigStore(private val baseDir: File) {
             summary = BackupSummary(
                 accountCount = cleanAccounts.size,
                 categoryCount = prunedCats.size,
+                snippetCount = cleanSnippets.size,
                 theme = theme,
                 splitRatio = cleanCfg.split.ratio,
             ),
@@ -530,6 +612,7 @@ class ConfigStore(private val baseDir: File) {
                 tabOrder = result.config.tabOrder,
                 sidebar = result.config.sidebar,
                 categories = result.config.categories,
+                snippets = result.config.snippets,
                 split = result.config.split,
                 windowBounds = result.config.windowBounds,
                 lastActiveSlotId = keptActiveSlot,

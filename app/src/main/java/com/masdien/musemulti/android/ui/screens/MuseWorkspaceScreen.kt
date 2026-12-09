@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forum
@@ -69,6 +70,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -272,6 +274,7 @@ fun MuseWorkspaceScreen(
     val activeAcc = state.accounts.firstOrNull { it.slotId == activeSlot }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
     var showQuickSwitcher by rememberSaveable { mutableStateOf(false) }
+    var showSnippetsSheet by rememberSaveable { mutableStateOf(false) }
     var multiProfileBannerDismissed by rememberSaveable { mutableStateOf(false) }
 
     val fileUploadLauncher = rememberLauncherForActivityResult(
@@ -531,9 +534,28 @@ fun MuseWorkspaceScreen(
                     showQuickSwitcher = false
                     vm.setDestination(dest)
                 },
+                onOpenSnippets = {
+                    showQuickSwitcher = false
+                    showSnippetsSheet = true
+                },
                 onSelectAccount = { slotId, catId ->
                     showQuickSwitcher = false
                     vm.openAccountInMuse(slotId, catId)
+                },
+            )
+        }
+    }
+
+    if (showSnippetsSheet) {
+        ModalBottomSheet(onDismissRequest = { showSnippetsSheet = false }) {
+            SnippetsSheetContent(
+                snippets = state.config.snippets,
+                onAddSnippet = vm::addSnippet,
+                onUpdateSnippet = vm::updateSnippet,
+                onDeleteSnippet = vm::deleteSnippet,
+                onCopyToast = { msg ->
+                    vm.showMessage(msg)
+                    showSnippetsSheet = false
                 },
             )
         }
@@ -705,6 +727,7 @@ private fun QuickSwitcherSheetContent(
     onReload: () -> Unit,
     onOpenBrowser: () -> Unit,
     onNavigate: (AppDestination) -> Unit,
+    onOpenSnippets: () -> Unit = {},
     onSelectAccount: (String, String?) -> Unit,
 ) {
     val uncategorized = remember(accounts, config.categories) {
@@ -792,6 +815,15 @@ private fun QuickSwitcherSheetContent(
                     maxLines = 1,
                 )
             }
+        }
+
+        OutlinedButton(
+            onClick = onOpenSnippets,
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 42.dp),
+        ) {
+            Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Prompt Cepat (${config.snippets.size})", style = MaterialTheme.typography.labelMedium)
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

@@ -8,11 +8,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -465,6 +469,89 @@ class DriveOAuthClient(
         )
         writeBridgeJson(nextRoot)
         sentMsg to DriveBridgeProtocol.buildSnapshot(nextRoot)
+    }
+
+    private suspend fun findConfigSyncFileId(): String? {
+        val query = "name = '${MuseConstants.CONFIG_SYNC_FILENAME}' and trashed = false"
+        val url = "$GOOGLE_DRIVE_API_BASE/files?q=${urlEnc(query)}&spaces=drive&fields=${urlEnc("files(id,name,modifiedTime)")}&pageSize=5&orderBy=modifiedTime desc"
+        val (code, text) = executeDriveRequest({ token ->
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+        })
+        if (code !in 200..299) {
+            throw DriveApiException(mapDriveError(code, text))
+        }
+        val obj = runCatching { DriveBridgeProtocol.jsonPretty.parseToJsonElement(text).jsonObject }.getOrNull()
+        val files = obj?.get("files") as? JsonArray ?: return null
+        return files.firstOrNull()?.let { el ->
+            (el as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    suspend fun uploadConfigSyncJson(rawJson: String) = writeMutex.withLock {
+        val bytes = rawJson.toByteArray(Charsets.UTF_8)
+        if (bytes.size > MuseConstants.MAX_CONFIG_BACKUP_BYTES) {
+            throw DriveApiException("Ukuran konfigurasi melebihi batas 256 KB.")
+        }
+        val existingId = findConfigSyncFileId()
+        val targetId = if (existingId != null) {
+            existingId
+        } else {
+            val metaPayload = DriveBridgeProtocol.jsonPretty.encodeToString(
+                buildJsonObject {
+                    put("name", MuseConstants.CONFIG_SYNC_FILENAME)
+                    put("mimeType", "application/json")
+                },
+            )
+            val createUrl = "$GOOGLE_DRIVE_API_BASE/files?fields=id"
+            val (cCode, cText) = executeDriveRequest({ token ->
+                Request.Builder()
+                    .url(createUrl)
+                    .header("Authorization", "Bearer $token")
+                    .post(metaPayload.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                    .build()
+            })
+            if (cCode !in 200..299) {
+                throw DriveApiException(mapDriveError(cCode, cText))
+            }
+            val createdObj = runCatching { DriveBridgeProtocol.jsonPretty.parseToJsonElement(cText).jsonObject }.getOrNull()
+            createdObj?.get("id")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: throw DriveApiException("Gagal membuat file sinkronisasi di Google Drive.")
+        }
+
+        val uploadUrl = "$GOOGLE_DRIVE_UPLOAD_BASE/files/${urlEnc(targetId)}?uploadType=media"
+        val (uCode, uText) = executeDriveRequest({ token ->
+            Request.Builder()
+                .url(uploadUrl)
+                .header("Authorization", "Bearer $token")
+                .patch(rawJson.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+        })
+        if (uCode !in 200..299) {
+            throw DriveApiException(mapDriveError(uCode, uText))
+        }
+    }
+
+    suspend fun downloadConfigSyncJson(): String? {
+        val fileId = findConfigSyncFileId() ?: return null
+        val url = "$GOOGLE_DRIVE_API_BASE/files/${urlEnc(fileId)}?alt=media"
+        val (code, text) = executeDriveRequest({ token ->
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+        })
+        if (code !in 200..299) {
+            throw DriveApiException(mapDriveError(code, text))
+        }
+        if (text.toByteArray(Charsets.UTF_8).size > MuseConstants.MAX_CONFIG_BACKUP_BYTES) {
+            throw DriveApiException("File sinkronisasi di Google Drive melebihi 256 KB.")
+        }
+        return text
     }
 
     companion object {

@@ -17,12 +17,16 @@ import com.masdien.musemulti.android.data.AppConfig
 import com.masdien.musemulti.android.data.AppUpdateManager
 import com.masdien.musemulti.android.data.AppUpdateState
 import com.masdien.musemulti.android.data.BackupParseResult
+import com.masdien.musemulti.android.data.BackupSummary
 import com.masdien.musemulti.android.data.BridgeSnapshot
 import com.masdien.musemulti.android.data.ConfigStore
+import com.masdien.musemulti.android.data.DiscussionNotifyWorker
 import com.masdien.musemulti.android.data.DriveBridgeProtocol
 import com.masdien.musemulti.android.data.DriveOAuthClient
 import com.masdien.musemulti.android.data.DrivePublicConfig
 import com.masdien.musemulti.android.data.EncryptedTokenStore
+import com.masdien.musemulti.android.data.OAuthKeepAliveService
+import com.masdien.musemulti.android.data.PromptSnippet
 import com.masdien.musemulti.android.data.UpdateCheckResult
 import com.masdien.musemulti.android.data.UpdateReleaseInfo
 import kotlinx.coroutines.CancellationException
@@ -84,8 +88,14 @@ data class MuseUiState(
     val discussionSending: Boolean = false,
     val discussionSearchQuery: String = "",
     val discussionFilterMemberId: String? = null,
+    val discussionFilterToOwner: Boolean = false,
+    val discussionFilterUnreadOnly: Boolean = false,
     val discussionError: String = "",
     val discussionUnreadCount: Int = 0,
+    val driveSyncBusy: Boolean = false,
+    val driveSyncFeedback: String = "",
+    val pendingDriveSyncJson: String? = null,
+    val pendingDriveSyncSummary: BackupSummary? = null,
     val updateState: AppUpdateState = AppUpdateState.Idle,
 )
 
@@ -132,6 +142,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
             refreshDiscussion(silent = false)
             startPolling()
         }
+        DiscussionNotifyWorker.syncSchedule(application, cfg.discussionNotificationsEnabled)
         checkForUpdates(force = false)
     }
 
@@ -545,6 +556,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
+                OAuthKeepAliveService.start(getApplication())
                 val cfg = driveClient.connectOAuth { authUrl ->
                     _uiState.update { it.copy(pendingOAuthUrl = authUrl) }
                     onAuthUrlReady(authUrl)
@@ -578,6 +590,8 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
                         discussionError = err.message ?: "Gagal menghubungkan ke Google Drive.",
                     )
                 }
+            } finally {
+                OAuthKeepAliveService.stop(getApplication())
             }
         }
     }
@@ -585,6 +599,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelGoogleDriveConnect() {
         oauthJob?.cancel()
         oauthJob = null
+        OAuthKeepAliveService.stop(getApplication())
         _uiState.update {
             it.copy(
                 discussionConnecting = false,
@@ -626,6 +641,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     lastSeenCounter = snapshot.counter
                     val nextUnread = if (st.destination == AppDestination.DISCUSSION) {
+                        DiscussionNotifyWorker.markSeenCounter(getApplication(), snapshot.counter)
                         0
                     } else {
                         st.discussionUnreadCount + newMsgs
@@ -690,9 +706,147 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(discussionFilterMemberId = memberId) }
     }
 
+    fun toggleDiscussionFilterToOwner() {
+        _uiState.update { it.copy(discussionFilterToOwner = !it.discussionFilterToOwner) }
+    }
+
+    fun toggleDiscussionFilterUnreadOnly() {
+        _uiState.update { it.copy(discussionFilterUnreadOnly = !it.discussionFilterUnreadOnly) }
+    }
+
+    // ---- Snippets / Prompt Cepat ----
+
+    fun addSnippet(title: String, body: String, tag: String = "") {
+        store.addSnippet(title, body, tag).onSuccess { created ->
+            refreshStoreState()
+            _snackbarEvents.tryEmit("Prompt '${created.title}' ditambahkan.")
+        }.onFailure { err ->
+            _snackbarEvents.tryEmit(err.message ?: "Gagal menyimpan prompt.")
+        }
+    }
+
+    fun updateSnippet(id: String, title: String, body: String, tag: String = "") {
+        if (store.updateSnippet(id, title, body, tag)) {
+            refreshStoreState()
+            _snackbarEvents.tryEmit("Prompt diperbarui.")
+        } else {
+            _snackbarEvents.tryEmit("Judul dan isi prompt wajib diisi.")
+        }
+    }
+
+    fun deleteSnippet(id: String) {
+        if (store.deleteSnippet(id)) {
+            refreshStoreState()
+            _snackbarEvents.tryEmit("Prompt dihapus.")
+        }
+    }
+
+    // ---- Toggles Keamanan & Notifikasi ----
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        store.setAppLockEnabled(enabled)
+        refreshStoreState()
+        _snackbarEvents.tryEmit(
+            if (enabled) "Kunci aplikasi (Sidik Jari / PIN) diaktifkan." else "Kunci aplikasi dimatikan.",
+        )
+    }
+
+    fun setDiscussionNotificationsEnabled(enabled: Boolean) {
+        store.setDiscussionNotificationsEnabled(enabled)
+        DiscussionNotifyWorker.syncSchedule(getApplication(), enabled)
+        _uiState.value.bridge?.let { snap ->
+            if (enabled) DiscussionNotifyWorker.markSeenCounter(getApplication(), snap.counter)
+        }
+        refreshStoreState()
+        _snackbarEvents.tryEmit(
+            if (enabled) "Notifikasi Ruang Diskusi diaktifkan (cek latar belakang)." else "Notifikasi Ruang Diskusi dimatikan.",
+        )
+    }
+
+    // ---- Sinkronisasi Konfigurasi Google Drive (Terpisah dari Sesi) ----
+
+    fun uploadConfigToDrive() {
+        if (!driveClient.isConnected() || _uiState.value.driveSyncBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(driveSyncBusy = true, driveSyncFeedback = "") }
+            runCatching {
+                val payload = exportConfigBackup()
+                driveClient.uploadConfigSyncJson(payload)
+            }.onSuccess {
+                val msg = "Konfigurasi akun, kategori & prompt berhasil diunggah ke Google Drive."
+                _uiState.update { it.copy(driveSyncBusy = false, driveSyncFeedback = msg) }
+                _snackbarEvents.tryEmit(msg)
+            }.onFailure { err ->
+                val msg = err.message ?: "Gagal mengunggah konfigurasi ke Google Drive."
+                _uiState.update { it.copy(driveSyncBusy = false, driveSyncFeedback = msg) }
+                _snackbarEvents.tryEmit(msg)
+            }
+        }
+    }
+
+    fun fetchConfigFromDriveForPreview() {
+        if (!driveClient.isConnected() || _uiState.value.driveSyncBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(driveSyncBusy = true, driveSyncFeedback = "") }
+            runCatching {
+                driveClient.downloadConfigSyncJson()
+            }.onSuccess { rawJson ->
+                if (rawJson == null) {
+                    val msg = "Belum ada file sinkronisasi di Google Drive. Ketuk 'Simpan ke Drive' dari perangkat asal lebih dulu."
+                    _uiState.update { it.copy(driveSyncBusy = false, driveSyncFeedback = msg) }
+                    _snackbarEvents.tryEmit(msg)
+                    return@onSuccess
+                }
+                when (val parsed = store.parseConfigBackup(rawJson)) {
+                    is BackupParseResult.Success -> {
+                        _uiState.update {
+                            it.copy(
+                                driveSyncBusy = false,
+                                pendingDriveSyncJson = rawJson,
+                                pendingDriveSyncSummary = parsed.summary,
+                            )
+                        }
+                    }
+                    is BackupParseResult.Failure -> {
+                        _uiState.update {
+                            it.copy(driveSyncBusy = false, driveSyncFeedback = parsed.error)
+                        }
+                        _snackbarEvents.tryEmit(parsed.error)
+                    }
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Gagal menarik konfigurasi dari Google Drive."
+                _uiState.update { it.copy(driveSyncBusy = false, driveSyncFeedback = msg) }
+                _snackbarEvents.tryEmit(msg)
+            }
+        }
+    }
+
+    fun confirmApplyDriveConfigSync() {
+        val raw = _uiState.value.pendingDriveSyncJson ?: return
+        _uiState.update {
+            it.copy(
+                pendingDriveSyncJson = null,
+                pendingDriveSyncSummary = null,
+                driveSyncFeedback = "Konfigurasi berhasil disinkronkan dari Google Drive.",
+            )
+        }
+        applyConfigBackupImport(raw)
+    }
+
+    fun dismissDriveConfigPreview() {
+        _uiState.update {
+            it.copy(
+                pendingDriveSyncJson = null,
+                pendingDriveSyncSummary = null,
+            )
+        }
+    }
+
     override fun onCleared() {
         pollingJob?.cancel()
         oauthJob?.cancel()
+        OAuthKeepAliveService.stop(getApplication())
         cancelPendingFileChooserCallback()
         webViewBridge.clear()
         webViewCache.values.forEach { wv ->

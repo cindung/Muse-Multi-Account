@@ -34,7 +34,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
@@ -96,6 +98,7 @@ fun DiscussionScreen(
     val context = LocalContext.current
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showConnSheet by rememberSaveable { mutableStateOf(false) }
+    var showSnippetsSheet by rememberSaveable { mutableStateOf(false) }
     var composerText by rememberSaveable { mutableStateOf("") }
     var selectedTo by rememberSaveable { mutableStateOf("semua") }
     var selectedKind by rememberSaveable { mutableStateOf("pengumuman") }
@@ -133,12 +136,22 @@ fun DiscussionScreen(
     }
 
     val allMessages = snapshot?.messages.orEmpty()
-    val filteredMessages = remember(allMessages, state.discussionSearchQuery, state.discussionFilterMemberId) {
+    val ownerLastRead = snapshot?.readPositions?.get(MuseConstants.DEFAULT_SENDER_ID) ?: 0
+    val filteredMessages = remember(
+        allMessages,
+        state.discussionSearchQuery,
+        state.discussionFilterMemberId,
+        state.discussionFilterToOwner,
+        state.discussionFilterUnreadOnly,
+        ownerLastRead,
+    ) {
         val q = state.discussionSearchQuery.trim()
         val fMember = state.discussionFilterMemberId
         allMessages.filter { m ->
             val memberMatch = fMember == null || m.from == fMember || m.to == fMember
-            memberMatch && DriveBridgeProtocol.matchesSearchQuery(m, q)
+            val toOwnerMatch = !state.discussionFilterToOwner || m.to == MuseConstants.DEFAULT_SENDER_ID
+            val unreadMatch = !state.discussionFilterUnreadOnly || m.seq > ownerLastRead
+            memberMatch && toOwnerMatch && unreadMatch && DriveBridgeProtocol.matchesSearchQuery(m, q)
         }
     }
 
@@ -256,7 +269,7 @@ fun DiscussionScreen(
                     onCancelConnect = vm::cancelGoogleDriveConnect,
                 )
             } else {
-                // Member filter strip with unread counts
+                // Member & quick filter strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -265,9 +278,25 @@ fun DiscussionScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilterChip(
-                        selected = state.discussionFilterMemberId == null,
-                        onClick = { vm.setDiscussionFilterMember(null) },
+                        selected = state.discussionFilterMemberId == null &&
+                            !state.discussionFilterToOwner &&
+                            !state.discussionFilterUnreadOnly,
+                        onClick = {
+                            vm.setDiscussionFilterMember(null)
+                            if (state.discussionFilterToOwner) vm.toggleDiscussionFilterToOwner()
+                            if (state.discussionFilterUnreadOnly) vm.toggleDiscussionFilterUnreadOnly()
+                        },
                         label = { Text("Semua (${allMessages.size})") },
+                    )
+                    FilterChip(
+                        selected = state.discussionFilterToOwner,
+                        onClick = { vm.toggleDiscussionFilterToOwner() },
+                        label = { Text("Ke Owner") },
+                    )
+                    FilterChip(
+                        selected = state.discussionFilterUnreadOnly,
+                        onClick = { vm.toggleDiscussionFilterUnreadOnly() },
+                        label = { Text("Belum Dibaca") },
                     )
                     for (member in MuseConstants.PARTICIPANTS) {
                         val unread = snapshot?.memberStats?.get(member.id)?.unreadCount ?: 0
@@ -344,6 +373,22 @@ fun DiscussionScreen(
                                         message = msg,
                                         readers = readers,
                                         onTapSender = { vm.openMemberAccount(msg.from) },
+                                        onCopyMessage = {
+                                            copyTextToClipboard(context, "Pesan #${msg.seq}", msg.text)
+                                            vm.showMessage("Pesan #${msg.seq} disalin.")
+                                        },
+                                        onReplyMessage = {
+                                            selectedTo = if (msg.from == MuseConstants.DEFAULT_SENDER_ID || msg.from.isBlank()) {
+                                                "semua"
+                                            } else {
+                                                msg.from
+                                            }
+                                            selectedKind = "balasan"
+                                            val prefix = "Re #${msg.seq}: "
+                                            if (!composerText.startsWith(prefix)) {
+                                                composerText = prefix + composerText
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -434,6 +479,12 @@ fun DiscussionScreen(
                                 maxLines = 4,
                                 modifier = Modifier.weight(1f),
                             )
+                            IconButton(
+                                onClick = { showSnippetsSheet = true },
+                                modifier = Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 48.dp),
+                            ) {
+                                Icon(Icons.Rounded.Bolt, contentDescription = "Prompt cepat")
+                            }
                             FilledTonalButton(
                                 onClick = {
                                     val clean = composerText.trim()
@@ -540,6 +591,22 @@ fun DiscussionScreen(
                 }
                 Spacer(Modifier.height(12.dp))
             }
+        }
+    }
+
+    if (showSnippetsSheet) {
+        ModalBottomSheet(onDismissRequest = { showSnippetsSheet = false }) {
+            SnippetsSheetContent(
+                snippets = state.config.snippets,
+                onAddSnippet = vm::addSnippet,
+                onUpdateSnippet = vm::updateSnippet,
+                onDeleteSnippet = vm::deleteSnippet,
+                onCopyToast = { msg -> vm.showMessage(msg) },
+                onUseInDiscussion = { body ->
+                    composerText = if (composerText.isBlank()) body else "$composerText\n$body"
+                    showSnippetsSheet = false
+                },
+            )
         }
     }
 }
@@ -743,6 +810,8 @@ internal fun BridgeMessageBubble(
     message: BridgeMessage,
     readers: List<TeamMember>,
     onTapSender: () -> Unit,
+    onCopyMessage: () -> Unit = {},
+    onReplyMessage: () -> Unit = {},
 ) {
     val sender = DriveBridgeProtocol.PARTICIPANT_BY_ID[message.from] ?: TeamMember(
         id = message.from,
@@ -851,7 +920,32 @@ internal fun BridgeMessageBubble(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        IconButton(
+                            onClick = onCopyMessage,
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.ContentCopy,
+                                contentDescription = "Salin pesan #${message.seq}",
+                                modifier = Modifier.size(15.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            onClick = onReplyMessage,
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Reply,
+                                contentDescription = "Balas pesan #${message.seq}",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
             }
