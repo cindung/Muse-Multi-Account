@@ -15,16 +15,16 @@ class ConfigStoreTest {
         val dir = Files.createTempDirectory("muse-android-store-").toFile()
         try {
             val store = ConfigStore(dir)
-            repeat(10) { i ->
+            repeat(20) { i ->
                 val res = store.addAccount("Akun ${i + 1}", note = "Role ${i + 1}", colorIndex = i % 5)
                 assertTrue(res.isSuccess)
             }
-            val eleventh = store.addAccount("Ke-11")
-            assertTrue(eleventh.isFailure)
-            assertEquals(10, store.loadAccounts().size)
+            val twentyFirst = store.addAccount("Ke-21")
+            assertTrue(twentyFirst.isFailure)
+            assertEquals(20, store.loadAccounts().size)
 
             assertTrue(store.removeAccount("acc-05"))
-            assertEquals(9, store.loadAccounts().size)
+            assertEquals(19, store.loadAccounts().size)
         } finally {
             dir.deleteRecursively()
         }
@@ -225,13 +225,13 @@ class ConfigStoreTest {
             val filtered = ConfigStore.orderedAccounts(store.loadAccounts(), store.getConfig(), cat.id)
             assertEquals(listOf(created.slotId), filtered.map { it.slotId })
 
-            // Fill remaining 9 slots then verify clear 10-slot limit message
-            repeat(9) { idx ->
+            // Fill remaining 19 slots then verify clear 20-slot limit message
+            repeat(19) { idx ->
                 assertTrue(store.addAccount("Extra$idx").isSuccess)
             }
-            val eleventh = store.addAccount("Ke-11")
-            assertTrue(eleventh.isFailure)
-            assertTrue(eleventh.exceptionOrNull()?.message.orEmpty().contains("Maksimal 10 akun Muse"))
+            val twentyFirst = store.addAccount("Ke-21")
+            assertTrue(twentyFirst.isFailure)
+            assertTrue(twentyFirst.exceptionOrNull()?.message.orEmpty().contains("Maksimal 20 akun Muse"))
         } finally {
             dir.deleteRecursively()
         }

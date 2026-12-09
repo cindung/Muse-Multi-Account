@@ -151,7 +151,7 @@ class ConfigStore(private val baseDir: File) {
         val current = readAccountsInternal()
         val used = current.map { it.slotId }.toSet()
         val free = MuseConstants.SLOTS.firstOrNull { it.id !in used }
-            ?: return Result.failure(IllegalStateException("Maksimal 10 akun Muse sudah terpakai."))
+            ?: return Result.failure(IllegalStateException("Maksimal ${MuseConstants.SLOTS.size} akun Muse sudah terpakai."))
         val cleanName = sanitizeName(name)
         if (cleanName.isEmpty()) {
             return Result.failure(IllegalArgumentException("Nama akun wajib diisi."))
@@ -528,7 +528,7 @@ class ConfigStore(private val baseDir: File) {
             return BackupParseResult.Failure("Versi skema backup tidak didukung.")
         }
         if (parsed.accounts.size > MuseConstants.SLOTS.size) {
-            return BackupParseResult.Failure("Jumlah akun pada backup melebihi 10 slot.")
+            return BackupParseResult.Failure("Jumlah akun pada backup melebihi ${MuseConstants.SLOTS.size} slot.")
         }
 
         val validSlots = MuseConstants.SLOTS.map { it.id }.toSet()

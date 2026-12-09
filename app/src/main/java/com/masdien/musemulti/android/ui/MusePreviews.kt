@@ -221,7 +221,7 @@ fun AccountsDarkPreview() {
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     ),
-                    title = { Text("Akun Muse (4/10)", style = MaterialTheme.typography.titleMedium) },
+                    title = { Text("Akun Muse (4/20)", style = MaterialTheme.typography.titleMedium) },
                     actions = {
                         IconButton(onClick = {}) { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) }
                     },

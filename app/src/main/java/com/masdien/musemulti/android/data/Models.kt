@@ -17,7 +17,7 @@ object MuseConstants {
     const val CONFIG_SYNC_FILENAME = "muse-config-sync.json"
     val MESSAGE_KINDS: List<String> = listOf("pengumuman", "perintah", "permintaan", "balasan")
 
-    val SLOTS: List<SlotDef> = (1..10).map { i ->
+    val SLOTS: List<SlotDef> = (1..20).map { i ->
         SlotDef(
             id = "acc-${i.toString().padStart(2, '0')}",
             defaultName = "Akun $i",
