@@ -2,11 +2,15 @@ package com.masdien.musemulti.android.ui.screens
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.MutableContextWrapper
 import android.net.Uri
 import android.os.Message
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import android.webkit.ValueCallback
@@ -87,6 +91,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -217,6 +222,34 @@ private fun extractSelectedFileUris(resultCode: Int, data: Intent?): Array<Uri>?
     return WebChromeClient.FileChooserParams.parseResult(resultCode, data)
 }
 
+private fun ensureWebViewInputFocus(webView: WebView) {
+    webView.isFocusable = true
+    webView.isFocusableInTouchMode = true
+    webView.onResume()
+    webView.resumeTimers()
+    if (!webView.hasFocus()) {
+        webView.requestFocus()
+    }
+}
+
+private fun hideKeyboardForView(view: View) {
+    val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+    val token = view.windowToken ?: return
+    imm.hideSoftInputFromWindow(token, 0)
+}
+
+@SuppressLint("ClickableViewAccessibility")
+private fun attachPassiveTouchFocusHandler(webView: WebView) {
+    webView.isFocusable = true
+    webView.isFocusableInTouchMode = true
+    webView.setOnTouchListener { view, event ->
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && !view.hasFocus()) {
+            view.requestFocusFromTouch()
+        }
+        false
+    }
+}
+
 private fun accountAvatarColor(account: AccountItem, fallbackIndex: Int): Color {
     val idx = if (account.colorIndex in MuseConstants.AVATAR_COLORS.indices) {
         account.colorIndex
@@ -233,7 +266,7 @@ fun MuseWorkspaceScreen(
     state: MuseUiState,
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val activeSlot = state.activeSlotId
     val activeIndex = state.accounts.indexOfFirst { it.slotId == activeSlot }.coerceAtLeast(0)
     val activeAcc = state.accounts.firstOrNull { it.slotId == activeSlot }
@@ -310,6 +343,26 @@ fun MuseWorkspaceScreen(
         }
     }
 
+    DisposableEffect(activeAcc?.slotId, activeWebView) {
+        if (activeWebView != null) {
+            focusManager.clearFocus(force = true)
+            (activeWebView.context as? MutableContextWrapper)?.baseContext = context
+            activeWebView.post { ensureWebViewInputFocus(activeWebView) }
+        }
+        onDispose {
+            if (activeWebView != null) {
+                hideKeyboardForView(activeWebView)
+            }
+        }
+    }
+
+    LaunchedEffect(showQuickSwitcher, activeWebView) {
+        if (!showQuickSwitcher && activeWebView != null) {
+            focusManager.clearFocus(force = true)
+            activeWebView.post { ensureWebViewInputFocus(activeWebView) }
+        }
+    }
+
     if (activeAcc == null || activeWebView == null) {
         Box(
             modifier = Modifier
@@ -326,19 +379,6 @@ fun MuseWorkspaceScreen(
             )
         }
     } else {
-        var containerSize by remember { mutableStateOf(IntSize.Zero) }
-        var pillSize by remember { mutableStateOf(IntSize.Zero) }
-        var fx by remember { mutableFloatStateOf(state.config.pillPosition.fx) }
-        var fy by remember { mutableFloatStateOf(state.config.pillPosition.fy) }
-
-        LaunchedEffect(state.config.pillPosition) {
-            fx = state.config.pillPosition.fx
-            fy = state.config.pillPosition.fy
-        }
-
-        val edgeMarginPx = with(density) { 10.dp.roundToPx() }
-        val currentContainer by rememberUpdatedState(containerSize)
-        val currentPill by rememberUpdatedState(pillSize)
         val rt = state.runtimeStatuses[activeAcc.slotId] ?: AccountRuntimeStatus.Unloaded
         val pillColor = accountAvatarColor(activeAcc, activeIndex)
 
@@ -348,15 +388,20 @@ fun MuseWorkspaceScreen(
                 .background(MUSE_CANVAS_DARK)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding()
-                .onSizeChanged { containerSize = it },
+                .imePadding(),
         ) {
             key(activeAcc.slotId) {
                 AndroidView(
                     factory = { _ ->
                         (activeWebView.context as? MutableContextWrapper)?.baseContext = context
                         (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
+                        ensureWebViewInputFocus(activeWebView)
                         activeWebView
+                    },
+                    update = { view ->
+                        (view.context as? MutableContextWrapper)?.baseContext = context
+                        view.isFocusable = true
+                        view.isFocusableInTouchMode = true
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -440,45 +485,14 @@ fun MuseWorkspaceScreen(
                 }
             }
 
-            if (containerSize.width > 0 && containerSize.height > 0) {
-                FloatingAccountPill(
-                    name = activeAcc.name,
-                    color = pillColor,
-                    hasUnread = state.discussionUnreadCount > 0,
-                    modifier = Modifier
-                        .offset {
-                            val maxX = (containerSize.width - pillSize.width - edgeMarginPx * 2).coerceAtLeast(0)
-                            val maxY = (containerSize.height - pillSize.height - edgeMarginPx * 2).coerceAtLeast(0)
-                            val xPx = edgeMarginPx + (fx.coerceIn(0f, 1f) * maxX).roundToInt()
-                            val yPx = edgeMarginPx + (fy.coerceIn(0f, 1f) * maxY).roundToInt()
-                            IntOffset(xPx, yPx)
-                        }
-                        .onSizeChanged { pillSize = it }
-                        .pointerInput(Unit) {
-                            detectDragGestures(
-                                onDragEnd = {
-                                    val snappedFx = if (fx < 0.5f) 0f else 1f
-                                    val clampedFy = fy.coerceIn(0.06f, 0.92f)
-                                    fx = snappedFx
-                                    fy = clampedFy
-                                    vm.savePillPosition(snappedFx, clampedFy)
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val mx = (currentContainer.width - currentPill.width - edgeMarginPx * 2)
-                                        .coerceAtLeast(1)
-                                        .toFloat()
-                                    val my = (currentContainer.height - currentPill.height - edgeMarginPx * 2)
-                                        .coerceAtLeast(1)
-                                        .toFloat()
-                                    fx = (fx + dragAmount.x / mx).coerceIn(0f, 1f)
-                                    fy = (fy + dragAmount.y / my).coerceIn(0f, 1f)
-                                },
-                            )
-                        },
-                    onClick = { showQuickSwitcher = true },
-                )
-            }
+            FloatingAccountPillOverlay(
+                name = activeAcc.name,
+                color = pillColor,
+                hasUnread = state.discussionUnreadCount > 0,
+                savedPosition = state.config.pillPosition,
+                onSavePosition = vm::savePillPosition,
+                onOpenMenu = { showQuickSwitcher = true },
+            )
         }
     }
 
@@ -549,6 +563,77 @@ fun MuseWorkspaceScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun FloatingAccountPillOverlay(
+    name: String,
+    color: Color,
+    hasUnread: Boolean,
+    savedPosition: com.masdien.musemulti.android.data.PillPositionConfig,
+    onSavePosition: (Float, Float) -> Unit,
+    onOpenMenu: () -> Unit,
+) {
+    val density = LocalDensity.current
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var pillSize by remember { mutableStateOf(IntSize.Zero) }
+    var fx by remember { mutableFloatStateOf(savedPosition.fx) }
+    var fy by remember { mutableFloatStateOf(savedPosition.fy) }
+
+    LaunchedEffect(savedPosition) {
+        fx = savedPosition.fx
+        fy = savedPosition.fy
+    }
+
+    val edgeMarginPx = with(density) { 10.dp.roundToPx() }
+    val currentContainer by rememberUpdatedState(containerSize)
+    val currentPill by rememberUpdatedState(pillSize)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { containerSize = it },
+    ) {
+        if (containerSize.width > 0 && containerSize.height > 0) {
+            FloatingAccountPill(
+                name = name,
+                color = color,
+                hasUnread = hasUnread,
+                modifier = Modifier
+                    .offset {
+                        val maxX = (containerSize.width - pillSize.width - edgeMarginPx * 2).coerceAtLeast(0)
+                        val maxY = (containerSize.height - pillSize.height - edgeMarginPx * 2).coerceAtLeast(0)
+                        val xPx = edgeMarginPx + (fx.coerceIn(0f, 1f) * maxX).roundToInt()
+                        val yPx = edgeMarginPx + (fy.coerceIn(0f, 1f) * maxY).roundToInt()
+                        IntOffset(xPx, yPx)
+                    }
+                    .onSizeChanged { pillSize = it }
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragEnd = {
+                                val snappedFx = if (fx < 0.5f) 0f else 1f
+                                val clampedFy = fy.coerceIn(0.06f, 0.92f)
+                                fx = snappedFx
+                                fy = clampedFy
+                                onSavePosition(snappedFx, clampedFy)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val mx = (currentContainer.width - currentPill.width - edgeMarginPx * 2)
+                                    .coerceAtLeast(1)
+                                    .toFloat()
+                                val my = (currentContainer.height - currentPill.height - edgeMarginPx * 2)
+                                    .coerceAtLeast(1)
+                                    .toFloat()
+                                fx = (fx + dragAmount.x / mx).coerceIn(0f, 1f)
+                                fy = (fy + dragAmount.y / my).coerceIn(0f, 1f)
+                            },
+                        )
+                    },
+                onClick = onOpenMenu,
+            )
+        }
     }
 }
 
@@ -909,7 +994,7 @@ private fun configureWebViewThemeAndSecurity(webView: WebView, supportMultipleWi
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 private fun createConfiguredWebView(
     context: android.content.Context,
     slotId: String,
@@ -923,6 +1008,7 @@ private fun createConfiguredWebView(
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
         configureWebViewThemeAndSecurity(this, supportMultipleWindows = true)
+        attachPassiveTouchFocusHandler(this)
 
         setDownloadListener { url, _, _, mimeType, _ ->
             if (url.startsWith("https://", ignoreCase = true)) {
@@ -982,6 +1068,7 @@ private fun createConfiguredWebView(
                 val popup = WebView(MutableContextWrapper(hostCtx)).apply {
                     configureAccountProfileCookies(this, slotId)
                     configureWebViewThemeAndSecurity(this, supportMultipleWindows = false)
+                    attachPassiveTouchFocusHandler(this)
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
                             return handleWebViewNavigation(bridge, req)
