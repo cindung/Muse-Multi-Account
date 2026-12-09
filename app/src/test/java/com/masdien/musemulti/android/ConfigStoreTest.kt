@@ -236,4 +236,30 @@ class ConfigStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun setLastActiveSelectionAndToggleCategoryCollapsedPersistAcrossReload() {
+        val dir = Files.createTempDirectory("muse-android-active-cat-").toFile()
+        try {
+            val store = ConfigStore(dir)
+            val acc = store.addAccount("Turrex", note = "Manager").getOrThrow()
+            val cat = store.createCategory("Multizone")!!
+            assertTrue(store.setAccountCategory(acc.slotId, cat.id, true))
+
+            val updatedCfg = store.setLastActiveSelection(acc.slotId, cat.id)
+            assertEquals(acc.slotId, updatedCfg.lastActiveSlotId)
+            assertEquals(cat.id, updatedCfg.lastActiveCategoryId)
+
+            assertFalse(store.getConfig().categories.first().collapsed)
+            assertTrue(store.toggleCategoryCollapsed(cat.id))
+
+            val reloaded = ConfigStore(dir)
+            val cfg = reloaded.getConfig()
+            assertEquals(acc.slotId, cfg.lastActiveSlotId)
+            assertEquals(cat.id, cfg.lastActiveCategoryId)
+            assertTrue(cfg.categories.first().collapsed)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

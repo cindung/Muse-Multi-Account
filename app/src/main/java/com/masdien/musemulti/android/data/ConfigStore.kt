@@ -376,6 +376,30 @@ class ConfigStore(private val baseDir: File) {
         writeConfigInternal(readConfigInternal().copy(theme = valid))
     }
 
+    fun setLastActiveSelection(slotId: String?, categoryId: String? = null): AppConfig = synchronized(lock) {
+        val accounts = readAccountsInternal()
+        val cfg = readConfigInternal()
+        val validSlot = slotId?.takeIf { sid -> accounts.any { it.slotId == sid } }
+        val validCat = categoryId?.takeIf { cid -> cfg.categories.any { it.id == cid } }
+        writeConfigInternal(
+            cfg.copy(
+                lastActiveSlotId = validSlot,
+                lastActiveCategoryId = validCat,
+            ),
+        )
+    }
+
+    fun toggleCategoryCollapsed(categoryId: String): Boolean = synchronized(lock) {
+        val cfg = readConfigInternal()
+        val idx = cfg.categories.indexOfFirst { it.id == categoryId }
+        if (idx < 0) return false
+        val cats = cfg.categories.toMutableList()
+        val target = cats[idx]
+        cats[idx] = target.copy(collapsed = !target.collapsed)
+        writeConfigInternal(cfg.copy(categories = cats))
+        true
+    }
+
     fun exportConfigBackupJson(appVersion: String = "1.0.0"): String = synchronized(lock) {
         val accounts = readAccountsInternal()
         val cfg = readConfigInternal()

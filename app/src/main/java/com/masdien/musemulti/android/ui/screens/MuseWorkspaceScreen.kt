@@ -1,11 +1,15 @@
 package com.masdien.musemulti.android.ui.screens
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Intent
+import android.content.MutableContextWrapper
 import android.net.Uri
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -13,6 +17,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -63,6 +69,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -90,11 +97,15 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.masdien.musemulti.android.AppDestination
+import com.masdien.musemulti.android.FileChooserRequest
 import com.masdien.musemulti.android.MuseUiState
 import com.masdien.musemulti.android.MuseViewModel
+import com.masdien.musemulti.android.WebViewHostBridge
 import com.masdien.musemulti.android.data.AccountItem
 import com.masdien.musemulti.android.data.AccountRuntimeStatus
+import com.masdien.musemulti.android.data.AppConfig
 import com.masdien.musemulti.android.data.AppUpdateState
+import com.masdien.musemulti.android.data.CategoryItem
 import com.masdien.musemulti.android.data.ConfigStore
 import com.masdien.musemulti.android.data.MuseConstants
 import kotlin.math.roundToInt
@@ -137,7 +148,7 @@ private fun isAllowedRemoteHost(host: String): Boolean {
 }
 
 private fun handleWebViewNavigation(
-    context: android.content.Context,
+    bridge: WebViewHostBridge,
     request: WebResourceRequest?,
 ): Boolean {
     val url = request?.url ?: return true
@@ -145,8 +156,65 @@ private fun handleWebViewNavigation(
     if (scheme != "https") return true
     val host = url.host.orEmpty()
     if (isAllowedRemoteHost(host)) return false
-    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
+    bridge.onOpenExternalUrl?.invoke(url)
     return true
+}
+
+private fun normalizeAcceptMimeTypes(acceptTypes: Array<String>?): List<String> {
+    if (acceptTypes == null) return emptyList()
+    val mimeMap = MimeTypeMap.getSingleton()
+    val out = LinkedHashSet<String>()
+    for (raw in acceptTypes) {
+        for (part in raw.split(',')) {
+            val token = part.trim().lowercase()
+            if (token.isEmpty()) continue
+            if (token == "*/*" || token == "*") return listOf("*/*")
+            if (token.contains('/')) {
+                out.add(token)
+            } else {
+                val ext = token.removePrefix(".")
+                val resolved = mimeMap.getMimeTypeFromExtension(ext)
+                if (!resolved.isNullOrBlank()) out.add(resolved)
+            }
+        }
+    }
+    return out.toList()
+}
+
+private fun buildFileChooserIntent(params: WebChromeClient.FileChooserParams?): Intent {
+    val mimeTypes = normalizeAcceptMimeTypes(params?.acceptTypes)
+    val allowMultiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+    return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (allowMultiple) {
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        when {
+            mimeTypes.isEmpty() || mimeTypes.contains("*/*") -> type = "*/*"
+            mimeTypes.size == 1 -> type = mimeTypes.first()
+            else -> {
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+            }
+        }
+    }
+}
+
+private fun extractSelectedFileUris(resultCode: Int, data: Intent?): Array<Uri>? {
+    if (resultCode != Activity.RESULT_OK || data == null) return null
+    val clip = data.clipData
+    if (clip != null && clip.itemCount > 0) {
+        val uris = ArrayList<Uri>(clip.itemCount)
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i)?.uri?.let { uris.add(it) }
+        }
+        if (uris.isNotEmpty()) return uris.toTypedArray()
+    }
+    data.data?.let { single ->
+        return arrayOf(single)
+    }
+    return WebChromeClient.FileChooserParams.parseResult(resultCode, data)
 }
 
 private fun accountAvatarColor(account: AccountItem, fallbackIndex: Int): Color {
@@ -173,15 +241,60 @@ fun MuseWorkspaceScreen(
     var showQuickSwitcher by rememberSaveable { mutableStateOf(false) }
     var multiProfileBannerDismissed by rememberSaveable { mutableStateOf(false) }
 
+    val fileUploadLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val callback = vm.consumePendingFileChooserCallback() ?: return@rememberLauncherForActivityResult
+        callback.onReceiveValue(extractSelectedFileUris(result.resultCode, result.data))
+    }
+
+    DisposableEffect(context, vm) {
+        vm.webViewBridge.onOpenExternalUrl = { uri ->
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+        }
+        vm.webViewBridge.onPopupRequest = { popup ->
+            popupWebView = popup
+        }
+        vm.webViewBridge.onPopupClose = {
+            popupWebView = null
+        }
+        vm.webViewBridge.onShowFileChooser = { req ->
+            vm.replacePendingFileChooserCallback(req.callback)
+            val intent = buildFileChooserIntent(req.params)
+            runCatching {
+                fileUploadLauncher.launch(intent)
+                true
+            }.getOrElse {
+                vm.cancelPendingFileChooserCallback()
+                vm.showMessage("Tidak dapat membuka pemilih file untuk upload.")
+                false
+            }
+        }
+        vm.webViewBridge.onDownloadRequest = { url, _ ->
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }.onFailure {
+                vm.showMessage("Gagal membuka tautan unduhan file.")
+            }
+        }
+
+        onDispose {
+            vm.webViewBridge.clear()
+            val activity = context as? Activity
+            if (activity != null && (activity.isChangingConfigurations || activity.isFinishing)) {
+                vm.detachActivityContext(context.applicationContext)
+            }
+        }
+    }
+
     val activeWebView = if (activeAcc != null) {
         remember(activeAcc.slotId) {
             vm.getOrCreateWebView(activeAcc.slotId) {
                 createConfiguredWebView(
                     context = context,
                     slotId = activeAcc.slotId,
+                    bridge = vm.webViewBridge,
                     onStatus = { status -> vm.updateRuntimeStatus(activeAcc.slotId, status) },
-                    onPopupRequest = { popup -> popupWebView = popup },
-                    onPopupClose = { popupWebView = null },
                 )
             }
         }
@@ -241,6 +354,7 @@ fun MuseWorkspaceScreen(
             key(activeAcc.slotId) {
                 AndroidView(
                     factory = { _ ->
+                        (activeWebView.context as? MutableContextWrapper)?.baseContext = context
                         (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
                         activeWebView
                     },
@@ -378,9 +492,15 @@ fun MuseWorkspaceScreen(
             val orderedAccounts = remember(state.accounts, state.config) {
                 ConfigStore.orderedAccounts(state.accounts, state.config, null)
             }
+            val orderedCategories = remember(state.config.categories) {
+                ConfigStore.orderedCategoriesFlat(state.config.categories)
+            }
             QuickSwitcherSheetContent(
                 activeAccount = activeAcc,
+                activeCategoryId = state.activeCategoryId,
                 accounts = orderedAccounts,
+                config = state.config,
+                orderedCategories = orderedCategories,
                 runtimeStatuses = state.runtimeStatuses,
                 unreadDiscussion = state.discussionUnreadCount,
                 updateNotice = updateNotice,
@@ -397,9 +517,9 @@ fun MuseWorkspaceScreen(
                     showQuickSwitcher = false
                     vm.setDestination(dest)
                 },
-                onSelectAccount = { slotId ->
+                onSelectAccount = { slotId, catId ->
                     showQuickSwitcher = false
-                    vm.openAccountInMuse(slotId)
+                    vm.openAccountInMuse(slotId, catId)
                 },
             )
         }
@@ -490,15 +610,22 @@ private fun FloatingAccountPill(
 @Composable
 private fun QuickSwitcherSheetContent(
     activeAccount: AccountItem,
+    activeCategoryId: String?,
     accounts: List<AccountItem>,
+    config: AppConfig,
+    orderedCategories: List<Pair<CategoryItem, Int>>,
     runtimeStatuses: Map<String, AccountRuntimeStatus>,
     unreadDiscussion: Int,
     updateNotice: String? = null,
     onReload: () -> Unit,
     onOpenBrowser: () -> Unit,
     onNavigate: (AppDestination) -> Unit,
-    onSelectAccount: (String) -> Unit,
+    onSelectAccount: (String, String?) -> Unit,
 ) {
+    val uncategorized = remember(accounts, config.categories) {
+        val catMemberIds = config.categories.flatMap { it.accountIds }.toSet()
+        accounts.filterNot { it.slotId in catMemberIds }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -609,77 +736,144 @@ private fun QuickSwitcherSheetContent(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 320.dp),
+                .heightIn(max = 340.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            itemsIndexed(accounts, key = { _, acc -> acc.slotId }) { idx, acc ->
-                val isActive = acc.slotId == activeAccount.slotId
-                val badgeColor = accountAvatarColor(acc, idx)
-                val initial = acc.name.firstOrNull()?.uppercaseChar()?.toString() ?: "M"
-                val rtLabel = when (val st = runtimeStatuses[acc.slotId]) {
-                    is AccountRuntimeStatus.Online -> "Siap"
-                    is AccountRuntimeStatus.Loading -> "Memuat…"
-                    is AccountRuntimeStatus.LoginRequired -> "Perlu login"
-                    is AccountRuntimeStatus.Error -> "Gangguan"
-                    else -> "Belum dibuka"
+            if (orderedCategories.isEmpty()) {
+                itemsIndexed(accounts, key = { _, acc -> acc.slotId }) { idx, acc ->
+                    QuickSwitcherAccountRow(
+                        acc = acc,
+                        idx = idx,
+                        isActive = acc.slotId == activeAccount.slotId,
+                        rtStatus = runtimeStatuses[acc.slotId],
+                        onClick = { onSelectAccount(acc.slotId, null) },
+                    )
                 }
-
-                Surface(
-                    onClick = { onSelectAccount(acc.slotId) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isActive) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    } else {
-                        Color.Transparent
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
+            } else {
+                for ((cat, depth) in orderedCategories) {
+                    val catAccounts = ConfigStore.orderedAccounts(accounts, config, cat.id)
+                    if (catAccounts.isEmpty()) continue
+                    item(key = "qs_hdr_${cat.id}") {
+                        Text(
+                            text = "${if (depth > 0) "└ " else ""}${cat.name} (${catAccounts.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(badgeColor),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = initial,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = acc.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val sub = if (acc.note.isNotBlank()) "${acc.note} · $rtLabel" else rtLabel
-                            Text(
-                                text = sub,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (isActive) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Akun aktif",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
+                                .padding(start = (depth * 10 + 4).dp, top = 6.dp, bottom = 2.dp),
+                        )
+                    }
+                    itemsIndexed(catAccounts, key = { _, acc -> "qs_${cat.id}_${acc.slotId}" }) { idx, acc ->
+                        val isActive = acc.slotId == activeAccount.slotId &&
+                            (activeCategoryId == cat.id || activeCategoryId == null)
+                        QuickSwitcherAccountRow(
+                            acc = acc,
+                            idx = idx,
+                            isActive = isActive,
+                            rtStatus = runtimeStatuses[acc.slotId],
+                            modifier = Modifier.padding(start = (depth * 10 + 6).dp),
+                            onClick = { onSelectAccount(acc.slotId, cat.id) },
+                        )
                     }
                 }
+                if (uncategorized.isNotEmpty()) {
+                    item(key = "qs_hdr_uncat") {
+                        Text(
+                            text = "Tanpa Kategori (${uncategorized.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp),
+                        )
+                    }
+                    itemsIndexed(uncategorized, key = { _, acc -> "qs_uncat_${acc.slotId}" }) { idx, acc ->
+                        QuickSwitcherAccountRow(
+                            acc = acc,
+                            idx = idx,
+                            isActive = acc.slotId == activeAccount.slotId && activeCategoryId == null,
+                            rtStatus = runtimeStatuses[acc.slotId],
+                            modifier = Modifier.padding(start = 6.dp),
+                            onClick = { onSelectAccount(acc.slotId, null) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickSwitcherAccountRow(
+    acc: AccountItem,
+    idx: Int,
+    isActive: Boolean,
+    rtStatus: AccountRuntimeStatus?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val badgeColor = accountAvatarColor(acc, idx)
+    val initial = acc.name.firstOrNull()?.uppercaseChar()?.toString() ?: "M"
+    val rtLabel = when (rtStatus) {
+        is AccountRuntimeStatus.Online -> "Siap"
+        is AccountRuntimeStatus.Loading -> "Memuat…"
+        is AccountRuntimeStatus.LoginRequired -> "Perlu login"
+        is AccountRuntimeStatus.Error -> "Gangguan"
+        else -> "Belum dibuka"
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (isActive) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            Color.Transparent
+        },
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(badgeColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = initial,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = acc.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val sub = if (acc.note.isNotBlank()) "${acc.note} · $rtLabel" else rtLabel
+                Text(
+                    text = sub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (isActive) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Akun aktif",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
@@ -719,11 +913,10 @@ private fun configureWebViewThemeAndSecurity(webView: WebView, supportMultipleWi
 private fun createConfiguredWebView(
     context: android.content.Context,
     slotId: String,
+    bridge: WebViewHostBridge,
     onStatus: (AccountRuntimeStatus) -> Unit,
-    onPopupRequest: (WebView) -> Unit,
-    onPopupClose: () -> Unit,
 ): WebView {
-    return WebView(context).apply {
+    return WebView(MutableContextWrapper(context)).apply {
         configureAccountProfileCookies(this, slotId)
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -731,9 +924,15 @@ private fun createConfiguredWebView(
         )
         configureWebViewThemeAndSecurity(this, supportMultipleWindows = true)
 
+        setDownloadListener { url, _, _, mimeType, _ ->
+            if (url.startsWith("https://", ignoreCase = true)) {
+                bridge.onDownloadRequest?.invoke(url, mimeType)
+            }
+        }
+
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                return handleWebViewNavigation(context, request)
+                return handleWebViewNavigation(bridge, request)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -758,30 +957,46 @@ private fun createConfiguredWebView(
         }
 
         webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                if (filePathCallback == null) return false
+                val handled = bridge.onShowFileChooser?.invoke(
+                    FileChooserRequest(filePathCallback, fileChooserParams),
+                ) == true
+                if (!handled) {
+                    filePathCallback.onReceiveValue(null)
+                }
+                return handled
+            }
+
             override fun onCreateWindow(
                 view: WebView?,
                 isDialog: Boolean,
                 isUserGesture: Boolean,
                 resultMsg: Message?,
             ): Boolean {
-                val popup = WebView(context).apply {
+                val hostCtx = (view?.context as? MutableContextWrapper)?.baseContext ?: view?.context ?: context
+                val popup = WebView(MutableContextWrapper(hostCtx)).apply {
                     configureAccountProfileCookies(this, slotId)
                     configureWebViewThemeAndSecurity(this, supportMultipleWindows = false)
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
-                            return handleWebViewNavigation(context, req)
+                            return handleWebViewNavigation(bridge, req)
                         }
                     }
                     webChromeClient = object : WebChromeClient() {
                         override fun onCloseWindow(window: WebView?) {
-                            onPopupClose()
+                            bridge.onPopupClose?.invoke()
                         }
                     }
                 }
                 val transport = resultMsg?.obj as? WebView.WebViewTransport
                 transport?.webView = popup
                 resultMsg?.sendToTarget()
-                onPopupRequest(popup)
+                bridge.onPopupRequest?.invoke(popup)
                 return true
             }
         }

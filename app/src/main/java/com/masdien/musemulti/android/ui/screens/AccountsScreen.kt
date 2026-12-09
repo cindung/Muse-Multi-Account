@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -80,6 +81,8 @@ import com.masdien.musemulti.android.data.AccountRuntimeStatus
 import com.masdien.musemulti.android.data.CategoryItem
 import com.masdien.musemulti.android.data.ConfigStore
 import com.masdien.musemulti.android.data.MuseConstants
+import com.masdien.musemulti.android.ui.theme.SemanticSuccess
+import com.masdien.musemulti.android.ui.theme.SemanticWarning
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,8 +95,10 @@ fun AccountsScreen(
         editingSlotId?.let { id -> state.accounts.firstOrNull { it.slotId == id } }
     }
     var showAccountSheet by rememberSaveable { mutableStateOf(false) }
+    var formSessionId by rememberSaveable { mutableIntStateOf(0) }
     var showCategoryManager by rememberSaveable { mutableStateOf(false) }
     var reorderMode by rememberSaveable { mutableStateOf(false) }
+    var uncategorizedCollapsed by rememberSaveable { mutableStateOf(false) }
     var deletingAccount by remember { mutableStateOf<AccountItem?>(null) }
 
     val selectedCat = state.selectedCategoryId
@@ -102,6 +107,10 @@ fun AccountsScreen(
     }
     val filteredAccounts = remember(state.accounts, state.config, selectedCat) {
         ConfigStore.orderedAccounts(state.accounts, state.config, selectedCat)
+    }
+    val uncategorizedAccounts = remember(state.accounts, state.config) {
+        val catIds = state.config.categories.flatMap { it.accountIds }.toSet()
+        ConfigStore.orderedAccounts(state.accounts, state.config, null).filterNot { it.slotId in catIds }
     }
 
     Scaffold(
@@ -118,7 +127,12 @@ fun AccountsScreen(
                     )
                 },
                 actions = {
-                    if (filteredAccounts.size > 1) {
+                    val canReorder = if (selectedCat == null && orderedCategories.isNotEmpty()) {
+                        state.accounts.size > 1
+                    } else {
+                        filteredAccounts.size > 1
+                    }
+                    if (canReorder) {
                         IconButton(onClick = { reorderMode = !reorderMode }) {
                             Icon(
                                 imageVector = Icons.Rounded.SwapVert,
@@ -147,6 +161,7 @@ fun AccountsScreen(
                             )
                         } else {
                             editingSlotId = null
+                            formSessionId++
                             showAccountSheet = true
                         }
                     },
@@ -200,9 +215,9 @@ fun AccountsScreen(
                 }
             }
 
-            if (reorderMode && filteredAccounts.size > 1) {
+            if (reorderMode && (filteredAccounts.size > 1 || (selectedCat == null && state.accounts.size > 1))) {
                 val scopeLabel = if (selectedCat == null) {
-                    "Semua"
+                    if (orderedCategories.isNotEmpty()) "per Kategori" else "Semua"
                 } else {
                     state.config.categories.firstOrNull { it.id == selectedCat }?.name ?: "Kategori"
                 }
@@ -227,7 +242,8 @@ fun AccountsScreen(
                 }
             }
 
-            if (filteredAccounts.isEmpty()) {
+            val useGroupedLayout = selectedCat == null && orderedCategories.isNotEmpty() && state.accounts.isNotEmpty()
+            if (!useGroupedLayout && filteredAccounts.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -244,6 +260,111 @@ fun AccountsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            } else if (useGroupedLayout) {
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 88.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    for ((cat, depth) in orderedCategories) {
+                        val catAccounts = ConfigStore.orderedAccounts(state.accounts, state.config, cat.id)
+                        item(key = "cat_hdr_${cat.id}") {
+                            CategoryGroupHeader(
+                                name = cat.name,
+                                count = catAccounts.size,
+                                collapsed = cat.collapsed,
+                                indentDp = depth * 14,
+                                onToggle = { vm.toggleCategoryCollapsed(cat.id) },
+                            )
+                        }
+                        if (!cat.collapsed) {
+                            if (catAccounts.isEmpty()) {
+                                item(key = "cat_empty_${cat.id}") {
+                                    Text(
+                                        text = "Belum ada akun di kategori ini",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = (depth * 14 + 28).dp, bottom = 4.dp),
+                                    )
+                                }
+                            } else {
+                                itemsIndexed(catAccounts, key = { _, acc -> "cat_${cat.id}_${acc.slotId}" }) { index, acc ->
+                                    val expanded = state.config.sidebar.expandedDetailsByAccountId[acc.slotId] ?: false
+                                    val runtime = state.runtimeStatuses[acc.slotId] ?: AccountRuntimeStatus.Unloaded
+                                    val isActiveInCat = state.activeSlotId == acc.slotId &&
+                                        (state.activeCategoryId == cat.id || state.activeCategoryId == null)
+                                    AccountListRow(
+                                        account = acc,
+                                        categories = orderedCategories.map { it.first },
+                                        isActive = isActiveInCat,
+                                        expanded = expanded,
+                                        runtimeStatus = runtime,
+                                        modifier = Modifier.padding(start = (depth * 14 + 8).dp),
+                                        onOpen = { vm.openAccountInMuse(acc.slotId, cat.id) },
+                                        onToggleExpand = { vm.toggleAccountExpanded(acc.slotId) },
+                                        onEdit = {
+                                            editingSlotId = acc.slotId
+                                            formSessionId++
+                                            showAccountSheet = true
+                                        },
+                                        onDelete = { deletingAccount = acc },
+                                        onToggleCategory = { catId, member ->
+                                            vm.toggleAccountInCategory(acc.slotId, catId, member)
+                                        },
+                                        reorderMode = reorderMode,
+                                        canMoveUp = index > 0,
+                                        canMoveDown = index < catAccounts.lastIndex,
+                                        onMoveUp = { vm.moveAccountOrder(acc.slotId, -1, cat.id) },
+                                        onMoveDown = { vm.moveAccountOrder(acc.slotId, 1, cat.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (uncategorizedAccounts.isNotEmpty()) {
+                        item(key = "uncat_hdr") {
+                            CategoryGroupHeader(
+                                name = "Tanpa Kategori",
+                                count = uncategorizedAccounts.size,
+                                collapsed = uncategorizedCollapsed,
+                                indentDp = 0,
+                                onToggle = { uncategorizedCollapsed = !uncategorizedCollapsed },
+                            )
+                        }
+                        if (!uncategorizedCollapsed) {
+                            itemsIndexed(uncategorizedAccounts, key = { _, acc -> "uncat_${acc.slotId}" }) { index, acc ->
+                                val expanded = state.config.sidebar.expandedDetailsByAccountId[acc.slotId] ?: false
+                                val runtime = state.runtimeStatuses[acc.slotId] ?: AccountRuntimeStatus.Unloaded
+                                val isActiveUncat = state.activeSlotId == acc.slotId && state.activeCategoryId == null
+                                AccountListRow(
+                                    account = acc,
+                                    categories = orderedCategories.map { it.first },
+                                    isActive = isActiveUncat,
+                                    expanded = expanded,
+                                    runtimeStatus = runtime,
+                                    modifier = Modifier.padding(start = 8.dp),
+                                    onOpen = { vm.openAccountInMuse(acc.slotId, null) },
+                                    onToggleExpand = { vm.toggleAccountExpanded(acc.slotId) },
+                                    onEdit = {
+                                        editingSlotId = acc.slotId
+                                        formSessionId++
+                                        showAccountSheet = true
+                                    },
+                                    onDelete = { deletingAccount = acc },
+                                    onToggleCategory = { catId, member ->
+                                        vm.toggleAccountInCategory(acc.slotId, catId, member)
+                                    },
+                                    reorderMode = reorderMode,
+                                    canMoveUp = index > 0,
+                                    canMoveDown = index < uncategorizedAccounts.lastIndex,
+                                    onMoveUp = { vm.moveAccountOrder(acc.slotId, -1, null) },
+                                    onMoveDown = { vm.moveAccountOrder(acc.slotId, 1, null) },
+                                )
+                            }
+                        }
+                    }
+                }
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 88.dp),
@@ -253,16 +374,19 @@ fun AccountsScreen(
                     itemsIndexed(filteredAccounts, key = { _, acc -> acc.slotId }) { index, acc ->
                         val expanded = state.config.sidebar.expandedDetailsByAccountId[acc.slotId] ?: false
                         val runtime = state.runtimeStatuses[acc.slotId] ?: AccountRuntimeStatus.Unloaded
+                        val isActiveLocal = state.activeSlotId == acc.slotId &&
+                            (selectedCat == null || state.activeCategoryId == selectedCat || state.activeCategoryId == null)
                         AccountListRow(
                             account = acc,
                             categories = orderedCategories.map { it.first },
-                            isActive = state.activeSlotId == acc.slotId,
+                            isActive = isActiveLocal,
                             expanded = expanded,
                             runtimeStatus = runtime,
-                            onOpen = { vm.openAccountInMuse(acc.slotId) },
+                            onOpen = { vm.openAccountInMuse(acc.slotId, selectedCat) },
                             onToggleExpand = { vm.toggleAccountExpanded(acc.slotId) },
                             onEdit = {
                                 editingSlotId = acc.slotId
+                                formSessionId++
                                 showAccountSheet = true
                             },
                             onDelete = { deletingAccount = acc },
@@ -295,6 +419,7 @@ fun AccountsScreen(
             sheetState = accountSheetState,
         ) {
             AccountFormSheet(
+                formSessionKey = "${editingAccount?.slotId ?: "new"}_$formSessionId",
                 initial = editingAccount,
                 categories = orderedCategories.map { it.first },
                 initialCategoryIds = initialCats,
@@ -685,12 +810,61 @@ internal fun MetricReadout(label: String, value: String) {
 }
 
 @Composable
+private fun CategoryGroupHeader(
+    name: String,
+    count: Int,
+    collapsed: Boolean,
+    indentDp: Int,
+    onToggle: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indentDp.dp, top = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onToggle),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (collapsed) Icons.Rounded.ChevronRight else Icons.Rounded.ExpandMore,
+                contentDescription = if (collapsed) "Buka kategori $name" else "Tutup kategori $name",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = name,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun AccountListRow(
     account: AccountItem,
     categories: List<CategoryItem>,
     isActive: Boolean,
     expanded: Boolean,
     runtimeStatus: AccountRuntimeStatus,
+    modifier: Modifier = Modifier,
     onOpen: () -> Unit,
     onToggleExpand: () -> Unit,
     onEdit: () -> Unit,
@@ -717,6 +891,12 @@ internal fun AccountListRow(
         is AccountRuntimeStatus.Error -> "Error"
         AccountRuntimeStatus.Unloaded -> "Siap"
     }
+    val statusDotColor = when (runtimeStatus) {
+        AccountRuntimeStatus.Online -> SemanticSuccess
+        AccountRuntimeStatus.Loading, AccountRuntimeStatus.LoginRequired -> SemanticWarning
+        is AccountRuntimeStatus.Error -> MaterialTheme.colorScheme.error
+        AccountRuntimeStatus.Unloaded -> SemanticSuccess.copy(alpha = 0.55f)
+    }
 
     Surface(
         color = if (isActive) {
@@ -725,7 +905,7 @@ internal fun AccountListRow(
             MaterialTheme.colorScheme.surfaceContainerLow
         },
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
@@ -780,6 +960,13 @@ internal fun AccountListRow(
                         )
                     }
                 } else {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 2.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor),
+                    )
                     IconButton(onClick = onToggleExpand) {
                         Icon(
                             imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -862,18 +1049,26 @@ internal fun AccountListRow(
 
 @Composable
 private fun AccountFormSheet(
+    formSessionKey: String,
     initial: AccountItem?,
     categories: List<CategoryItem>,
     initialCategoryIds: List<String>,
     onCancel: () -> Unit,
     onSubmit: (String, String, String, Int, List<String>) -> Unit,
 ) {
-    val formKey = initial?.slotId ?: "__new__"
-    var name by rememberSaveable(formKey) { mutableStateOf(initial?.name.orEmpty()) }
-    var email by rememberSaveable(formKey) { mutableStateOf(initial?.email.orEmpty()) }
-    var note by rememberSaveable(formKey) { mutableStateOf(initial?.note.orEmpty()) }
-    var colorIdx by rememberSaveable(formKey) { mutableIntStateOf(initial?.colorIndex ?: 0) }
-    var selectedCatIds by remember(formKey, initialCategoryIds) {
+    val defaultColorIdx = if (initial != null && initial.colorIndex in MuseConstants.AVATAR_COLORS.indices) {
+        initial.colorIndex
+    } else if (initial != null) {
+        (initial.slotId.removePrefix("acc-").toIntOrNull()?.minus(1)?.coerceAtLeast(0) ?: 0) %
+            MuseConstants.AVATAR_COLORS.size
+    } else {
+        0
+    }
+    var name by rememberSaveable(formSessionKey) { mutableStateOf(initial?.name.orEmpty()) }
+    var email by rememberSaveable(formSessionKey) { mutableStateOf(initial?.email.orEmpty()) }
+    var note by rememberSaveable(formSessionKey) { mutableStateOf(initial?.note.orEmpty()) }
+    var colorIdx by rememberSaveable(formSessionKey) { mutableIntStateOf(defaultColorIdx) }
+    var selectedCatIds by remember(formSessionKey, initialCategoryIds) {
         mutableStateOf(initialCategoryIds.toSet())
     }
 

@@ -1,6 +1,11 @@
 package com.masdien.musemulti.android
 
 import android.app.Application
+import android.content.Context
+import android.content.MutableContextWrapper
+import android.net.Uri
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -41,11 +46,33 @@ enum class AppDestination {
     SETTINGS,
 }
 
+data class FileChooserRequest(
+    val callback: ValueCallback<Array<Uri>>,
+    val params: WebChromeClient.FileChooserParams?,
+)
+
+class WebViewHostBridge {
+    var onOpenExternalUrl: ((Uri) -> Unit)? = null
+    var onPopupRequest: ((WebView) -> Unit)? = null
+    var onPopupClose: (() -> Unit)? = null
+    var onShowFileChooser: ((FileChooserRequest) -> Boolean)? = null
+    var onDownloadRequest: ((url: String, mimeType: String?) -> Unit)? = null
+
+    fun clear() {
+        onOpenExternalUrl = null
+        onPopupRequest = null
+        onPopupClose = null
+        onShowFileChooser = null
+        onDownloadRequest = null
+    }
+}
+
 data class MuseUiState(
     val destination: AppDestination = AppDestination.ACCOUNTS,
     val accounts: List<AccountItem> = emptyList(),
     val config: AppConfig = AppConfig(),
     val activeSlotId: String? = null,
+    val activeCategoryId: String? = null,
     val selectedCategoryId: String? = null,
     val runtimeStatuses: Map<String, AccountRuntimeStatus> = emptyMap(),
     val multiProfileSupported: Boolean = false,
@@ -68,9 +95,13 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     private val updateManager = AppUpdateManager(application.cacheDir)
     private val driveClient = DriveOAuthClient(tokenStore)
 
+    val webViewBridge = WebViewHostBridge()
+
     private val webViewCache = mutableMapOf<String, WebView>()
+    private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pollingJob: Job? = null
     private var oauthJob: Job? = null
+    private var isAppForeground: Boolean = true
     private var lastSeenCounter: Int = 0
     private var lastAvailableUpdate: UpdateReleaseInfo? = null
 
@@ -86,11 +117,13 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         val multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
         val initialSlot = cfg.lastActiveSlotId?.takeIf { sid -> accounts.any { it.slotId == sid } }
             ?: accounts.firstOrNull()?.slotId
+        val initialCategory = cfg.lastActiveCategoryId?.takeIf { cid -> cfg.categories.any { it.id == cid } }
 
         _uiState.value = MuseUiState(
             accounts = accounts,
             config = cfg,
             activeSlotId = initialSlot,
+            activeCategoryId = initialCategory,
             multiProfileSupported = multiProfile,
             driveConfig = driveClient.getPublicConfig(),
         )
@@ -104,6 +137,28 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
 
     fun getOrCreateWebView(slotId: String, factory: () -> WebView): WebView {
         return webViewCache.getOrPut(slotId) { factory() }
+    }
+
+    fun detachActivityContext(appContext: Context) {
+        webViewCache.values.forEach { wv ->
+            (wv.context as? MutableContextWrapper)?.baseContext = appContext
+        }
+    }
+
+    fun replacePendingFileChooserCallback(callback: ValueCallback<Array<Uri>>) {
+        pendingFileChooserCallback?.onReceiveValue(null)
+        pendingFileChooserCallback = callback
+    }
+
+    fun consumePendingFileChooserCallback(): ValueCallback<Array<Uri>>? {
+        val cb = pendingFileChooserCallback
+        pendingFileChooserCallback = null
+        return cb
+    }
+
+    fun cancelPendingFileChooserCallback() {
+        pendingFileChooserCallback?.onReceiveValue(null)
+        pendingFileChooserCallback = null
     }
 
     fun updateRuntimeStatus(slotId: String, status: AccountRuntimeStatus) {
@@ -127,12 +182,21 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openAccountInMuse(slotId: String) {
+    fun openAccountInMuse(slotId: String, categoryId: String? = null) {
+        val updatedCfg = store.setLastActiveSelection(slotId, categoryId)
         _uiState.update { st ->
             st.copy(
-                activeSlotId = slotId,
+                config = updatedCfg,
+                activeSlotId = updatedCfg.lastActiveSlotId ?: slotId,
+                activeCategoryId = updatedCfg.lastActiveCategoryId,
                 destination = AppDestination.MUSE,
             )
+        }
+    }
+
+    fun toggleCategoryCollapsed(categoryId: String) {
+        if (store.toggleCategoryCollapsed(categoryId)) {
+            refreshStoreState()
         }
     }
 
@@ -157,7 +221,13 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { st ->
             val nextActive = st.activeSlotId?.takeIf { sid -> accounts.any { it.slotId == sid } }
                 ?: accounts.firstOrNull()?.slotId
-            st.copy(accounts = accounts, config = cfg, activeSlotId = nextActive)
+            val nextActiveCat = st.activeCategoryId?.takeIf { cid -> cfg.categories.any { it.id == cid } }
+            st.copy(
+                accounts = accounts,
+                config = cfg,
+                activeSlotId = nextActive,
+                activeCategoryId = nextActiveCat,
+            )
         }
     }
 
@@ -412,12 +482,25 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Ruang Diskusi Google Drive (BRIDGE.json) ----
 
+    fun setAppForeground(foreground: Boolean) {
+        if (isAppForeground == foreground) return
+        isAppForeground = foreground
+        if (!foreground) {
+            pollingJob?.cancel()
+            pollingJob = null
+        } else if (driveClient.isConnected()) {
+            refreshDiscussion(silent = true)
+            startPolling()
+        }
+    }
+
     private fun startPolling() {
         pollingJob?.cancel()
+        if (!isAppForeground) return
         pollingJob = viewModelScope.launch {
             while (isActive) {
                 delay(15_000L)
-                if (driveClient.isConnected()) {
+                if (driveClient.isConnected() && isAppForeground) {
                     refreshDiscussion(silent = true)
                 }
             }
@@ -610,6 +693,8 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         pollingJob?.cancel()
         oauthJob?.cancel()
+        cancelPendingFileChooserCallback()
+        webViewBridge.clear()
         webViewCache.values.forEach { wv ->
             wv.stopLoading()
             wv.destroy()
