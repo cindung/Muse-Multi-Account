@@ -1,6 +1,7 @@
 package com.masdien.musemulti.android
 
 import android.app.KeyguardManager
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -144,6 +145,17 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDeepLinkIntent(intent)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (isDestroyed || isFinishing) return
+        val vm = ViewModelProvider(this)[MuseViewModel::class.java]
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> vm.trimInactiveWebViews(keepCount = 1)
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> vm.trimInactiveWebViews(keepCount = 2)
+        }
     }
 
     private fun handleDeepLinkIntent(intent: Intent?) {

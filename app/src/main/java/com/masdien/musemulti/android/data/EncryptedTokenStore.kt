@@ -18,9 +18,19 @@ data class DriveSecrets(
 )
 
 class EncryptedTokenStore(context: Context) {
-    private val prefs: SharedPreferences = createEncryptedPrefs(context)
+    private val appContext = context.applicationContext
+    private val lock = Any()
+    @Volatile
+    private var cached: DriveSecrets? = null
+
+    private val prefs: SharedPreferences by lazy { createEncryptedPrefs(appContext) }
 
     private fun createEncryptedPrefs(context: Context): SharedPreferences {
+        // Remove legacy Slack encrypted prefs if present from prior app versions.
+        runCatching {
+            context.deleteSharedPreferences("muse_slack_secrets_v1")
+        }
+
         fun build(): SharedPreferences {
             val masterKey = MasterKey.Builder(context)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -46,53 +56,61 @@ class EncryptedTokenStore(context: Context) {
         }
     }
 
-    init {
-        // Remove legacy Slack encrypted prefs if present from prior app versions.
-        runCatching {
-            context.deleteSharedPreferences("muse_slack_secrets_v1")
+    fun load(): DriveSecrets {
+        cached?.let { return it }
+        return synchronized(lock) {
+            cached?.let { return@synchronized it }
+            val storedFileId = prefs.getString("file_id", "").orEmpty().trim()
+            val loaded = DriveSecrets(
+                fileId = storedFileId,
+                clientId = prefs.getString("client_id", "").orEmpty(),
+                clientSecret = prefs.getString("client_secret", "").orEmpty(),
+                refreshToken = prefs.getString("refresh_token", "").orEmpty(),
+                accessToken = prefs.getString("access_token", "").orEmpty(),
+                expiresAtMs = prefs.getLong("expires_at_ms", 0L),
+                email = prefs.getString("email", "").orEmpty(),
+            )
+            cached = loaded
+            loaded
         }
     }
 
-    fun load(): DriveSecrets {
-        val storedFileId = prefs.getString("file_id", "").orEmpty().trim()
-        return DriveSecrets(
-            fileId = storedFileId,
-            clientId = prefs.getString("client_id", "").orEmpty(),
-            clientSecret = prefs.getString("client_secret", "").orEmpty(),
-            refreshToken = prefs.getString("refresh_token", "").orEmpty(),
-            accessToken = prefs.getString("access_token", "").orEmpty(),
-            expiresAtMs = prefs.getLong("expires_at_ms", 0L),
-            email = prefs.getString("email", "").orEmpty(),
-        )
-    }
-
     fun save(secrets: DriveSecrets) {
-        val cleanFileId = secrets.fileId.trim()
-        prefs.edit()
-            .putString("file_id", cleanFileId)
-            .putString("client_id", secrets.clientId)
-            .putString("client_secret", secrets.clientSecret)
-            .putString("refresh_token", secrets.refreshToken)
-            .putString("access_token", secrets.accessToken)
-            .putLong("expires_at_ms", secrets.expiresAtMs)
-            .putString("email", secrets.email)
-            .apply()
+        synchronized(lock) {
+            val cleanFileId = secrets.fileId.trim()
+            val normalized = secrets.copy(fileId = cleanFileId)
+            cached = normalized
+            prefs.edit()
+                .putString("file_id", cleanFileId)
+                .putString("client_id", normalized.clientId)
+                .putString("client_secret", normalized.clientSecret)
+                .putString("refresh_token", normalized.refreshToken)
+                .putString("access_token", normalized.accessToken)
+                .putLong("expires_at_ms", normalized.expiresAtMs)
+                .putString("email", normalized.email)
+                .apply()
+        }
     }
 
     fun clearTokensKeepingClient() {
-        val prev = load()
-        save(
-            prev.copy(
-                refreshToken = "",
-                accessToken = "",
-                expiresAtMs = 0L,
-                email = "",
-            ),
-        )
+        synchronized(lock) {
+            val prev = load()
+            save(
+                prev.copy(
+                    refreshToken = "",
+                    accessToken = "",
+                    expiresAtMs = 0L,
+                    email = "",
+                ),
+            )
+        }
     }
 
     fun clearAll() {
-        prefs.edit().clear().apply()
+        synchronized(lock) {
+            cached = DriveSecrets()
+            prefs.edit().clear().apply()
+        }
     }
 
     companion object {

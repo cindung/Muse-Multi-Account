@@ -105,6 +105,14 @@ fun AccountsScreen(
     val orderedCategories = remember(state.config.categories) {
         ConfigStore.orderedCategoriesFlat(state.config.categories)
     }
+    val flatCategories = remember(orderedCategories) {
+        orderedCategories.map { it.first }
+    }
+    val accountsByCategoryId = remember(state.accounts, state.config, orderedCategories) {
+        orderedCategories.associate { (cat, _) ->
+            cat.id to ConfigStore.orderedAccounts(state.accounts, state.config, cat.id)
+        }
+    }
     val filteredAccounts = remember(state.accounts, state.config, selectedCat) {
         ConfigStore.orderedAccounts(state.accounts, state.config, selectedCat)
     }
@@ -267,7 +275,7 @@ fun AccountsScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     for ((cat, depth) in orderedCategories) {
-                        val catAccounts = ConfigStore.orderedAccounts(state.accounts, state.config, cat.id)
+                        val catAccounts = accountsByCategoryId[cat.id].orEmpty()
                         item(key = "cat_hdr_${cat.id}") {
                             CategoryGroupHeader(
                                 name = cat.name,
@@ -295,7 +303,7 @@ fun AccountsScreen(
                                         (state.activeCategoryId == cat.id || state.activeCategoryId == null)
                                     AccountListRow(
                                         account = acc,
-                                        categories = orderedCategories.map { it.first },
+                                        categories = flatCategories,
                                         isActive = isActiveInCat,
                                         expanded = expanded,
                                         runtimeStatus = runtime,
@@ -339,7 +347,7 @@ fun AccountsScreen(
                                 val isActiveUncat = state.activeSlotId == acc.slotId && state.activeCategoryId == null
                                 AccountListRow(
                                     account = acc,
-                                    categories = orderedCategories.map { it.first },
+                                    categories = flatCategories,
                                     isActive = isActiveUncat,
                                     expanded = expanded,
                                     runtimeStatus = runtime,
@@ -378,7 +386,7 @@ fun AccountsScreen(
                             (selectedCat == null || state.activeCategoryId == selectedCat || state.activeCategoryId == null)
                         AccountListRow(
                             account = acc,
-                            categories = orderedCategories.map { it.first },
+                            categories = flatCategories,
                             isActive = isActiveLocal,
                             expanded = expanded,
                             runtimeStatus = runtime,

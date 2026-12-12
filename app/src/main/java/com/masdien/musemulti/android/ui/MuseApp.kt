@@ -91,7 +91,17 @@ fun MuseApp(
                     when (state.destination) {
                         AppDestination.DISCUSSION -> DiscussionScreen(vm = vm, state = state)
                         AppDestination.ACCOUNTS -> AccountsScreen(vm = vm, state = state)
-                        AppDestination.MUSE -> MuseWorkspaceScreen(vm = vm, state = state)
+                        AppDestination.MUSE -> MuseWorkspaceScreen(
+                            vm = vm,
+                            accounts = state.accounts,
+                            activeSlotId = state.activeSlotId,
+                            activeCategoryId = state.activeCategoryId,
+                            config = state.config,
+                            runtimeStatuses = state.runtimeStatuses,
+                            multiProfileSupported = state.multiProfileSupported,
+                            discussionUnreadCount = state.discussionUnreadCount,
+                            updateState = state.updateState,
+                        )
                         AppDestination.SETTINGS -> SettingsScreen(vm = vm, state = state)
                     }
                 }

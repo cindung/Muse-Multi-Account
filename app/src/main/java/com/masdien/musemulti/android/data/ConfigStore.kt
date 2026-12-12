@@ -18,6 +18,8 @@ class ConfigStore(private val baseDir: File) {
 
     private val accountsFile = File(baseDir, "accounts.json")
     private val configFile = File(baseDir, "app-config.json")
+    private var cachedAccounts: List<AccountItem>? = null
+    private var cachedConfig: AppConfig? = null
 
     init {
         baseDir.mkdirs()
@@ -63,25 +65,32 @@ class ConfigStore(private val baseDir: File) {
     }
 
     private fun readAccountsInternal(): List<AccountItem> {
-        if (!accountsFile.exists()) return emptyList()
-        return runCatching {
-            val raw = json.decodeFromString<List<AccountItem>>(accountsFile.readText(Charsets.UTF_8))
-            val validIds = MuseConstants.SLOTS.map { it.id }.toSet()
-            raw.filter { it.slotId in validIds && sanitizeName(it.name).isNotEmpty() }
-                .distinctBy { it.slotId }
-                .map {
-                    it.copy(
-                        name = sanitizeName(it.name),
-                        email = sanitizeEmail(it.email),
-                        note = sanitizeNote(it.note),
-                    )
-                }
-        }.getOrDefault(emptyList())
+        cachedAccounts?.let { return it }
+        val loaded = if (!accountsFile.exists()) {
+            emptyList()
+        } else {
+            runCatching {
+                val raw = json.decodeFromString<List<AccountItem>>(accountsFile.readText(Charsets.UTF_8))
+                val validIds = MuseConstants.SLOTS.map { it.id }.toSet()
+                raw.filter { it.slotId in validIds && sanitizeName(it.name).isNotEmpty() }
+                    .distinctBy { it.slotId }
+                    .map {
+                        it.copy(
+                            name = sanitizeName(it.name),
+                            email = sanitizeEmail(it.email),
+                            note = sanitizeNote(it.note),
+                        )
+                    }
+            }.getOrDefault(emptyList())
+        }
+        cachedAccounts = loaded
+        return loaded
     }
 
     private fun writeAccountsInternal(list: List<AccountItem>) {
         baseDir.mkdirs()
         accountsFile.writeText(json.encodeToString(list), Charsets.UTF_8)
+        cachedAccounts = list
     }
 
     fun getConfig(): AppConfig = synchronized(lock) {
@@ -89,16 +98,23 @@ class ConfigStore(private val baseDir: File) {
     }
 
     private fun readConfigInternal(): AppConfig {
-        if (!configFile.exists()) return AppConfig()
-        return runCatching {
-            normalizeConfig(json.decodeFromString<AppConfig>(configFile.readText(Charsets.UTF_8)))
-        }.getOrDefault(AppConfig())
+        cachedConfig?.let { return it }
+        val loaded = if (!configFile.exists()) {
+            AppConfig()
+        } else {
+            runCatching {
+                normalizeConfig(json.decodeFromString<AppConfig>(configFile.readText(Charsets.UTF_8)))
+            }.getOrDefault(AppConfig())
+        }
+        cachedConfig = loaded
+        return loaded
     }
 
     private fun writeConfigInternal(cfg: AppConfig): AppConfig {
         val norm = normalizeConfig(cfg)
         baseDir.mkdirs()
         configFile.writeText(json.encodeToString(norm), Charsets.UTF_8)
+        cachedConfig = norm
         return norm
     }
 

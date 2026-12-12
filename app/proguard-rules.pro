@@ -11,3 +11,7 @@
 -dontwarn com.google.errorprone.annotations.CheckReturnValue
 -dontwarn com.google.errorprone.annotations.Immutable
 -dontwarn com.google.errorprone.annotations.RestrictedApi
+
+# Keep background Worker & Foreground Service instantiated via reflection
+-keep class com.masdien.musemulti.android.data.DiscussionNotifyWorker { *; }
+-keep class com.masdien.musemulti.android.data.OAuthKeepAliveService { *; }

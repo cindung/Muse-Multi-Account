@@ -93,7 +93,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -105,7 +104,6 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.masdien.musemulti.android.AppDestination
 import com.masdien.musemulti.android.FileChooserRequest
-import com.masdien.musemulti.android.MuseUiState
 import com.masdien.musemulti.android.MuseViewModel
 import com.masdien.musemulti.android.WebViewHostBridge
 import com.masdien.musemulti.android.data.AccountItem
@@ -227,8 +225,8 @@ private fun extractSelectedFileUris(resultCode: Int, data: Intent?): Array<Uri>?
 private fun ensureWebViewInputFocus(webView: WebView) {
     webView.isFocusable = true
     webView.isFocusableInTouchMode = true
+    (webView.parent as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
     webView.onResume()
-    webView.resumeTimers()
     if (!webView.hasFocus()) {
         webView.requestFocus()
     }
@@ -246,7 +244,7 @@ private fun attachPassiveTouchFocusHandler(webView: WebView) {
     webView.isFocusableInTouchMode = true
     webView.setOnTouchListener { view, event ->
         if (event.actionMasked == MotionEvent.ACTION_DOWN && !view.hasFocus()) {
-            view.requestFocusFromTouch()
+            view.requestFocus()
         }
         false
     }
@@ -265,13 +263,19 @@ private fun accountAvatarColor(account: AccountItem, fallbackIndex: Int): Color 
 @Composable
 fun MuseWorkspaceScreen(
     vm: MuseViewModel,
-    state: MuseUiState,
+    accounts: List<AccountItem>,
+    activeSlotId: String?,
+    activeCategoryId: String?,
+    config: AppConfig,
+    runtimeStatuses: Map<String, AccountRuntimeStatus>,
+    multiProfileSupported: Boolean,
+    discussionUnreadCount: Int,
+    updateState: AppUpdateState,
 ) {
     val context = LocalContext.current
-    val focusManager = LocalFocusManager.current
-    val activeSlot = state.activeSlotId
-    val activeIndex = state.accounts.indexOfFirst { it.slotId == activeSlot }.coerceAtLeast(0)
-    val activeAcc = state.accounts.firstOrNull { it.slotId == activeSlot }
+    val activeSlot = activeSlotId
+    val activeIndex = accounts.indexOfFirst { it.slotId == activeSlot }.coerceAtLeast(0)
+    val activeAcc = accounts.firstOrNull { it.slotId == activeSlot }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
     var showQuickSwitcher by rememberSaveable { mutableStateOf(false) }
     var showSnippetsSheet by rememberSaveable { mutableStateOf(false) }
@@ -329,7 +333,9 @@ fun MuseWorkspaceScreen(
                 createConfiguredWebView(
                     context = context,
                     slotId = activeAcc.slotId,
+                    initialUrl = vm.getInitialUrlForSlot(activeAcc.slotId),
                     bridge = vm.webViewBridge,
+                    onUrlCommitted = { url -> vm.recordLastUrl(activeAcc.slotId, url) },
                     onStatus = { status -> vm.updateRuntimeStatus(activeAcc.slotId, status) },
                 )
             }
@@ -347,21 +353,26 @@ fun MuseWorkspaceScreen(
     }
 
     DisposableEffect(activeAcc?.slotId, activeWebView) {
-        if (activeWebView != null) {
-            focusManager.clearFocus(force = true)
-            (activeWebView.context as? MutableContextWrapper)?.baseContext = context
-            activeWebView.post { ensureWebViewInputFocus(activeWebView) }
+        if (activeAcc != null && activeWebView != null) {
+            vm.onWebViewActivated(activeAcc.slotId)
+            val wrapper = activeWebView.context as? MutableContextWrapper
+            if (wrapper != null && wrapper.baseContext !== context) {
+                wrapper.baseContext = context
+            }
+            if (!showQuickSwitcher && !showSnippetsSheet && popupWebView == null) {
+                activeWebView.post { ensureWebViewInputFocus(activeWebView) }
+            }
         }
         onDispose {
             if (activeWebView != null) {
                 hideKeyboardForView(activeWebView)
+                activeWebView.onPause()
             }
         }
     }
 
-    LaunchedEffect(showQuickSwitcher, activeWebView) {
-        if (!showQuickSwitcher && activeWebView != null) {
-            focusManager.clearFocus(force = true)
+    LaunchedEffect(showQuickSwitcher, showSnippetsSheet, popupWebView, activeWebView) {
+        if (!showQuickSwitcher && !showSnippetsSheet && popupWebView == null && activeWebView != null) {
             activeWebView.post { ensureWebViewInputFocus(activeWebView) }
         }
     }
@@ -382,7 +393,7 @@ fun MuseWorkspaceScreen(
             )
         }
     } else {
-        val rt = state.runtimeStatuses[activeAcc.slotId] ?: AccountRuntimeStatus.Unloaded
+        val rt = runtimeStatuses[activeAcc.slotId] ?: AccountRuntimeStatus.Unloaded
         val pillColor = accountAvatarColor(activeAcc, activeIndex)
 
         Box(
@@ -390,98 +401,115 @@ fun MuseWorkspaceScreen(
                 .fillMaxSize()
                 .background(MUSE_CANVAS_DARK)
                 .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding(),
+                .navigationBarsPadding(),
         ) {
-            key(activeAcc.slotId) {
-                AndroidView(
-                    factory = { _ ->
-                        (activeWebView.context as? MutableContextWrapper)?.baseContext = context
-                        (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
-                        ensureWebViewInputFocus(activeWebView)
-                        activeWebView
-                    },
-                    update = { view ->
-                        (view.context as? MutableContextWrapper)?.baseContext = context
-                        view.isFocusable = true
-                        view.isFocusableInTouchMode = true
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding(),
+            ) {
+                key(activeAcc.slotId) {
+                    AndroidView(
+                        factory = { _ ->
+                            val wrapper = activeWebView.context as? MutableContextWrapper
+                            if (wrapper != null && wrapper.baseContext !== context) {
+                                wrapper.baseContext = context
+                            }
+                            (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
+                            activeWebView.isFocusable = true
+                            activeWebView.isFocusableInTouchMode = true
+                            activeWebView.post {
+                                (activeWebView.parent as? ViewGroup)?.descendantFocusability =
+                                    ViewGroup.FOCUS_AFTER_DESCENDANTS
+                                ensureWebViewInputFocus(activeWebView)
+                            }
+                            activeWebView
+                        },
+                        update = { view ->
+                            val wrapper = view.context as? MutableContextWrapper
+                            if (wrapper != null && wrapper.baseContext !== context) {
+                                wrapper.baseContext = context
+                            }
+                            if (!view.isFocusable) view.isFocusable = true
+                            if (!view.isFocusableInTouchMode) view.isFocusableInTouchMode = true
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
-            if (rt is AccountRuntimeStatus.Loading) {
-                LinearProgressIndicator(
+                if (rt is AccountRuntimeStatus.Loading) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .align(Alignment.TopCenter),
+                    )
+                }
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.dp)
                         .align(Alignment.TopCenter),
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter),
-            ) {
-                if (!state.multiProfileSupported && !multiProfileBannerDismissed) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.95f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!multiProfileSupported && !multiProfileBannerDismissed) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.95f),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(
-                                Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "Perbarui Android System WebView agar isolasi Multi-Profile berjalan penuh.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(
-                                onClick = { multiProfileBannerDismissed = true },
-                                modifier = Modifier.size(32.dp),
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Tutup peringatan",
+                                    Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.size(16.dp),
                                 )
+                                Text(
+                                    text = "Perbarui Android System WebView agar isolasi Multi-Profile berjalan penuh.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { multiProfileBannerDismissed = true },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Tutup peringatan",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                if (rt is AccountRuntimeStatus.Error) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    if (rt is AccountRuntimeStatus.Error) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = "Gagal memuat halaman: ${rt.message}. Sesi akun lain tetap aman.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Button(
-                                onClick = { vm.reloadWebView(activeAcc.slotId) },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text("Muat Ulang")
+                                Text(
+                                    text = "Gagal memuat halaman: ${rt.message}. Sesi akun lain tetap aman.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = { vm.reloadWebView(activeAcc.slotId) },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text("Muat Ulang")
+                                }
                             }
                         }
                     }
@@ -491,8 +519,8 @@ fun MuseWorkspaceScreen(
             FloatingAccountPillOverlay(
                 name = activeAcc.name,
                 color = pillColor,
-                hasUnread = state.discussionUnreadCount > 0,
-                savedPosition = state.config.pillPosition,
+                hasUnread = discussionUnreadCount > 0,
+                savedPosition = config.pillPosition,
                 onSavePosition = vm::savePillPosition,
                 onOpenMenu = { showQuickSwitcher = true },
             )
@@ -500,26 +528,26 @@ fun MuseWorkspaceScreen(
     }
 
     if (showQuickSwitcher && activeAcc != null) {
-        val updateNotice = when (val upd = state.updateState) {
+        val updateNotice = when (val upd = updateState) {
             is AppUpdateState.Available -> "Update ${upd.info.tag} tersedia — buka Setelan"
             is AppUpdateState.ReadyToInstall -> "Update ${upd.info.tag} siap dipasang — buka Setelan"
             else -> null
         }
         ModalBottomSheet(onDismissRequest = { showQuickSwitcher = false }) {
-            val orderedAccounts = remember(state.accounts, state.config) {
-                ConfigStore.orderedAccounts(state.accounts, state.config, null)
+            val orderedAccounts = remember(accounts, config) {
+                ConfigStore.orderedAccounts(accounts, config, null)
             }
-            val orderedCategories = remember(state.config.categories) {
-                ConfigStore.orderedCategoriesFlat(state.config.categories)
+            val orderedCategories = remember(config.categories) {
+                ConfigStore.orderedCategoriesFlat(config.categories)
             }
             QuickSwitcherSheetContent(
                 activeAccount = activeAcc,
-                activeCategoryId = state.activeCategoryId,
+                activeCategoryId = activeCategoryId,
                 accounts = orderedAccounts,
-                config = state.config,
+                config = config,
                 orderedCategories = orderedCategories,
-                runtimeStatuses = state.runtimeStatuses,
-                unreadDiscussion = state.discussionUnreadCount,
+                runtimeStatuses = runtimeStatuses,
+                unreadDiscussion = discussionUnreadCount,
                 updateNotice = updateNotice,
                 onReload = {
                     vm.reloadWebView(activeAcc.slotId)
@@ -549,7 +577,7 @@ fun MuseWorkspaceScreen(
     if (showSnippetsSheet) {
         ModalBottomSheet(onDismissRequest = { showSnippetsSheet = false }) {
             SnippetsSheetContent(
-                snippets = state.config.snippets,
+                snippets = config.snippets,
                 onAddSnippet = vm::addSnippet,
                 onUpdateSnippet = vm::updateSnippet,
                 onDeleteSnippet = vm::deleteSnippet,
@@ -734,6 +762,11 @@ private fun QuickSwitcherSheetContent(
         val catMemberIds = config.categories.flatMap { it.accountIds }.toSet()
         accounts.filterNot { it.slotId in catMemberIds }
     }
+    val accountsByCategoryId = remember(accounts, config, orderedCategories) {
+        orderedCategories.associate { (cat, _) ->
+            cat.id to ConfigStore.orderedAccounts(accounts, config, cat.id)
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -868,7 +901,7 @@ private fun QuickSwitcherSheetContent(
                 }
             } else {
                 for ((cat, depth) in orderedCategories) {
-                    val catAccounts = ConfigStore.orderedAccounts(accounts, config, cat.id)
+                    val catAccounts = accountsByCategoryId[cat.id].orEmpty()
                     if (catAccounts.isEmpty()) continue
                     item(key = "qs_hdr_${cat.id}") {
                         Text(
@@ -1011,7 +1044,7 @@ private fun configureAccountProfileCookies(webView: WebView, slotId: String) {
 }
 
 private fun configureWebViewThemeAndSecurity(webView: WebView, supportMultipleWindows: Boolean) {
-    webView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+    webView.setBackgroundColor(0xFF121212.toInt())
     webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
@@ -1030,7 +1063,9 @@ private fun configureWebViewThemeAndSecurity(webView: WebView, supportMultipleWi
 private fun createConfiguredWebView(
     context: android.content.Context,
     slotId: String,
+    initialUrl: String,
     bridge: WebViewHostBridge,
+    onUrlCommitted: (String?) -> Unit,
     onStatus: (AccountRuntimeStatus) -> Unit,
 ): WebView {
     return WebView(MutableContextWrapper(context)).apply {
@@ -1058,6 +1093,7 @@ private fun createConfiguredWebView(
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                onUrlCommitted(url)
                 val lower = url.orEmpty().lowercase()
                 val looksLogin = lower.contains("login") || lower.contains("signin") || lower.contains("/auth")
                 onStatus(if (looksLogin) AccountRuntimeStatus.LoginRequired else AccountRuntimeStatus.Online)
@@ -1120,6 +1156,6 @@ private fun createConfiguredWebView(
             }
         }
 
-        loadUrl(MuseConstants.MUSE_URL)
+        loadUrl(initialUrl)
     }
 }

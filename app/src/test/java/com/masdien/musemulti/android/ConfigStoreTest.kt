@@ -318,4 +318,37 @@ class ConfigStoreTest {
             dstDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun inMemoryCacheStaysCoherentWithDiskPersistence() {
+        val dir = Files.createTempDirectory("muse-android-cache-").toFile()
+        try {
+            val store = ConfigStore(dir)
+            val acc = store.addAccount("Turrex", email = "t@x.id", note = "Manager", colorIndex = 1).getOrThrow()
+            val cat = store.createCategory("Tim Inti")!!
+            assertTrue(store.setAccountCategory(acc.slotId, cat.id, true))
+            val snip = store.addSnippet("Template Harian", "Isi prompt singkat", tag = "Brief").getOrThrow()
+            store.setTheme("light")
+
+            // Cached reads reflect mutations immediately
+            assertEquals(1, store.loadAccounts().size)
+            assertEquals("light", store.getConfig().theme)
+            assertEquals(1, store.getConfig().snippets.size)
+
+            // Fresh instance from disk matches cached state identically
+            val reloaded = ConfigStore(dir)
+            assertEquals(store.loadAccounts(), reloaded.loadAccounts())
+            assertEquals("light", reloaded.getConfig().theme)
+            assertEquals(listOf(snip.id), reloaded.getConfig().snippets.map { it.id })
+            assertEquals(listOf(acc.slotId), reloaded.getConfig().categories.first().accountIds)
+
+            assertTrue(store.removeAccount(acc.slotId))
+            val reloadedAfterDelete = ConfigStore(dir)
+            assertTrue(reloadedAfterDelete.loadAccounts().isEmpty())
+            assertTrue(reloadedAfterDelete.getConfig().categories.first().accountIds.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+            Unit
+        }
+    }
 }

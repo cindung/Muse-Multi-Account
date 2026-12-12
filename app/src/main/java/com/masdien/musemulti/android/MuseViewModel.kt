@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -25,11 +26,13 @@ import com.masdien.musemulti.android.data.DriveBridgeProtocol
 import com.masdien.musemulti.android.data.DriveOAuthClient
 import com.masdien.musemulti.android.data.DrivePublicConfig
 import com.masdien.musemulti.android.data.EncryptedTokenStore
+import com.masdien.musemulti.android.data.MuseConstants
 import com.masdien.musemulti.android.data.OAuthKeepAliveService
 import com.masdien.musemulti.android.data.PromptSnippet
 import com.masdien.musemulti.android.data.UpdateCheckResult
 import com.masdien.musemulti.android.data.UpdateReleaseInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -41,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class AppDestination {
@@ -107,7 +111,8 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
 
     val webViewBridge = WebViewHostBridge()
 
-    private val webViewCache = mutableMapOf<String, WebView>()
+    private val webViewCache = LinkedHashMap<String, WebView>(8, 0.75f, true)
+    private val lastUrlsBySlot = mutableMapOf<String, String>()
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pollingJob: Job? = null
     private var oauthJob: Job? = null
@@ -135,19 +140,89 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
             activeSlotId = initialSlot,
             activeCategoryId = initialCategory,
             multiProfileSupported = multiProfile,
-            driveConfig = driveClient.getPublicConfig(),
         )
 
-        if (driveClient.isConnected()) {
-            refreshDiscussion(silent = false)
-            startPolling()
+        viewModelScope.launch(Dispatchers.IO) {
+            val driveCfg = driveClient.getPublicConfig()
+            val connected = driveClient.isConnected()
+            _uiState.update { it.copy(driveConfig = driveCfg) }
+            if (connected) {
+                refreshDiscussion(silent = false)
+                startPolling()
+            }
+            DiscussionNotifyWorker.syncSchedule(application, cfg.discussionNotificationsEnabled)
+            checkForUpdates(force = false)
         }
-        DiscussionNotifyWorker.syncSchedule(application, cfg.discussionNotificationsEnabled)
-        checkForUpdates(force = false)
+    }
+
+    fun getInitialUrlForSlot(slotId: String): String =
+        lastUrlsBySlot[slotId]?.takeIf { it.startsWith("https://", ignoreCase = true) }
+            ?: MuseConstants.MUSE_URL
+
+    fun recordLastUrl(slotId: String, url: String?) {
+        val clean = url?.trim().orEmpty()
+        if (clean.startsWith("https://", ignoreCase = true) && !clean.equals("about:blank", ignoreCase = true)) {
+            lastUrlsBySlot[slotId] = clean
+        }
     }
 
     fun getOrCreateWebView(slotId: String, factory: () -> WebView): WebView {
-        return webViewCache.getOrPut(slotId) { factory() }
+        val wv = webViewCache.getOrPut(slotId) { factory() }
+        onWebViewActivated(slotId)
+        return wv
+    }
+
+    fun onWebViewActivated(slotId: String) {
+        for ((sid, wv) in webViewCache) {
+            if (sid != slotId) {
+                wv.onPause()
+            }
+        }
+        webViewCache[slotId]?.onResume()
+        evictInactiveWebViews(maxKeep = MAX_LIVE_WEBVIEWS, protectSlotId = slotId)
+    }
+
+    fun pauseAllWebViews() {
+        webViewCache.values.forEach { wv -> wv.onPause() }
+    }
+
+    fun resumeActiveWebViewIfNeeded() {
+        if (!isAppForeground || _uiState.value.destination != AppDestination.MUSE) return
+        val activeSlot = _uiState.value.activeSlotId ?: return
+        onWebViewActivated(activeSlot)
+    }
+
+    fun trimInactiveWebViews(keepCount: Int) {
+        val protected = if (_uiState.value.destination == AppDestination.MUSE) {
+            _uiState.value.activeSlotId
+        } else {
+            null
+        }
+        evictInactiveWebViews(maxKeep = keepCount, protectSlotId = protected)
+    }
+
+    private fun evictInactiveWebViews(maxKeep: Int, protectSlotId: String?) {
+        val floor = maxKeep.coerceAtLeast(if (protectSlotId != null) 1 else 0)
+        val evictedIds = mutableListOf<String>()
+        while (webViewCache.size > floor) {
+            val victimKey = webViewCache.keys.firstOrNull { it != protectSlotId } ?: break
+            val victim = webViewCache.remove(victimKey) ?: break
+            recordLastUrl(victimKey, victim.url)
+            (victim.parent as? ViewGroup)?.removeView(victim)
+            victim.onPause()
+            victim.stopLoading()
+            victim.destroy()
+            evictedIds.add(victimKey)
+        }
+        if (evictedIds.isNotEmpty()) {
+            _uiState.update { st ->
+                val nextStatuses = st.runtimeStatuses.toMutableMap()
+                for (id in evictedIds) {
+                    nextStatuses[id] = AccountRuntimeStatus.Unloaded
+                }
+                st.copy(runtimeStatuses = nextStatuses)
+            }
+        }
     }
 
     fun detachActivityContext(appContext: Context) {
@@ -187,9 +262,21 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDestination(dest: AppDestination) {
+        val prevDest = _uiState.value.destination
+        if (prevDest == AppDestination.MUSE && dest != AppDestination.MUSE) {
+            pauseAllWebViews()
+        }
         _uiState.update { st ->
             val clearUnread = if (dest == AppDestination.DISCUSSION) 0 else st.discussionUnreadCount
             st.copy(destination = dest, discussionUnreadCount = clearUnread)
+        }
+        if (prevDest != dest && isAppForeground && (dest == AppDestination.DISCUSSION || prevDest == AppDestination.DISCUSSION)) {
+            viewModelScope.launch {
+                val connected = withContext(Dispatchers.IO) { driveClient.isConnected() }
+                if (connected && isAppForeground) {
+                    startPolling()
+                }
+            }
         }
     }
 
@@ -499,9 +586,16 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         if (!foreground) {
             pollingJob?.cancel()
             pollingJob = null
-        } else if (driveClient.isConnected()) {
-            refreshDiscussion(silent = true)
-            startPolling()
+            pauseAllWebViews()
+        } else {
+            resumeActiveWebViewIfNeeded()
+            viewModelScope.launch {
+                val connected = withContext(Dispatchers.IO) { driveClient.isConnected() }
+                if (connected && isAppForeground) {
+                    refreshDiscussion(silent = true)
+                    startPolling()
+                }
+            }
         }
     }
 
@@ -510,8 +604,14 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         if (!isAppForeground) return
         pollingJob = viewModelScope.launch {
             while (isActive) {
-                delay(15_000L)
-                if (driveClient.isConnected() && isAppForeground) {
+                val intervalMs = if (_uiState.value.destination == AppDestination.DISCUSSION) {
+                    POLL_ACTIVE_DISCUSSION_MS
+                } else {
+                    POLL_BACKGROUND_TAB_MS
+                }
+                delay(intervalMs)
+                val connected = withContext(Dispatchers.IO) { driveClient.isConnected() }
+                if (connected && isAppForeground) {
                     refreshDiscussion(silent = true)
                 }
             }
@@ -625,14 +725,16 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshDiscussion(silent: Boolean = false) {
-        if (!driveClient.isConnected()) return
         viewModelScope.launch {
+            val connected = withContext(Dispatchers.IO) { driveClient.isConnected() }
+            if (!connected) return@launch
             if (!silent) {
                 _uiState.update { it.copy(discussionLoading = true, discussionError = "") }
             }
             runCatching {
                 driveClient.fetchBridge()
             }.onSuccess { snapshot ->
+                val pubCfg = withContext(Dispatchers.IO) { driveClient.getPublicConfig() }
                 _uiState.update { st ->
                     val newMsgs = if (lastSeenCounter > 0 && snapshot.counter > lastSeenCounter) {
                         snapshot.counter - lastSeenCounter
@@ -646,8 +748,20 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         st.discussionUnreadCount + newMsgs
                     }
+                    val unchanged = silent &&
+                        st.driveConfig == pubCfg &&
+                        st.bridge != null &&
+                        st.bridge.counter == snapshot.counter &&
+                        st.bridge.messages.size == snapshot.messages.size &&
+                        st.bridge.readPositions == snapshot.readPositions &&
+                        st.discussionUnreadCount == nextUnread &&
+                        !st.discussionLoading &&
+                        st.discussionError.isEmpty()
+                    if (unchanged) {
+                        return@update st
+                    }
                     st.copy(
-                        driveConfig = driveClient.getPublicConfig(),
+                        driveConfig = pubCfg,
                         bridge = snapshot,
                         discussionLoading = false,
                         discussionError = "",
@@ -656,10 +770,11 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { err ->
                 if (!silent) {
+                    val pubCfg = withContext(Dispatchers.IO) { driveClient.getPublicConfig() }
                     _uiState.update {
                         it.copy(
                             discussionLoading = false,
-                            driveConfig = driveClient.getPublicConfig(),
+                            driveConfig = pubCfg,
                             discussionError = err.message ?: "Gagal memuat BRIDGE.json.",
                         )
                     }
@@ -850,10 +965,19 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         cancelPendingFileChooserCallback()
         webViewBridge.clear()
         webViewCache.values.forEach { wv ->
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.onPause()
             wv.stopLoading()
             wv.destroy()
         }
         webViewCache.clear()
+        lastUrlsBySlot.clear()
         super.onCleared()
+    }
+
+    companion object {
+        private const val MAX_LIVE_WEBVIEWS = 4
+        private const val POLL_ACTIVE_DISCUSSION_MS = 20_000L
+        private const val POLL_BACKGROUND_TAB_MS = 90_000L
     }
 }
