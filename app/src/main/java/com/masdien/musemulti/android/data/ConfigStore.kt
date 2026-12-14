@@ -448,6 +448,10 @@ class ConfigStore(private val baseDir: File) {
         writeConfigInternal(readConfigInternal().copy(discussionNotificationsEnabled = enabled))
     }
 
+    fun setAutoApproveEnabled(enabled: Boolean): AppConfig = synchronized(lock) {
+        writeConfigInternal(readConfigInternal().copy(autoApproveEnabled = enabled))
+    }
+
     fun addSnippet(title: String, body: String, tag: String = ""): Result<PromptSnippet> = synchronized(lock) {
         val cleanTitle = sanitizeSnippetTitle(title)
         val cleanBody = sanitizeSnippetBody(body)

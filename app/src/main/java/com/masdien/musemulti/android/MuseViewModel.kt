@@ -26,6 +26,7 @@ import com.masdien.musemulti.android.data.DriveBridgeProtocol
 import com.masdien.musemulti.android.data.DriveOAuthClient
 import com.masdien.musemulti.android.data.DrivePublicConfig
 import com.masdien.musemulti.android.data.EncryptedTokenStore
+import com.masdien.musemulti.android.data.MuseAutoApproveScript
 import com.masdien.musemulti.android.data.MuseConstants
 import com.masdien.musemulti.android.data.OAuthKeepAliveService
 import com.masdien.musemulti.android.data.PromptSnippet
@@ -178,8 +179,16 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
                 wv.onPause()
             }
         }
-        webViewCache[slotId]?.onResume()
+        webViewCache[slotId]?.let { wv ->
+            wv.onResume()
+            syncAutoApproveForWebView(wv)
+        }
         evictInactiveWebViews(maxKeep = MAX_LIVE_WEBVIEWS, protectSlotId = slotId)
+    }
+
+    fun syncAutoApproveForWebView(webView: WebView?) {
+        if (webView == null) return
+        MuseAutoApproveScript.applyToWebView(webView, _uiState.value.config.autoApproveEnabled)
     }
 
     fun pauseAllWebViews() {
@@ -875,6 +884,21 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         refreshStoreState()
         _snackbarEvents.tryEmit(
             if (enabled) "Notifikasi Ruang Diskusi diaktifkan (cek latar belakang)." else "Notifikasi Ruang Diskusi dimatikan.",
+        )
+    }
+
+    fun setAutoApproveEnabled(enabled: Boolean) {
+        store.setAutoApproveEnabled(enabled)
+        refreshStoreState()
+        webViewCache.values.forEach { wv ->
+            MuseAutoApproveScript.applyToWebView(wv, enabled)
+        }
+        _snackbarEvents.tryEmit(
+            if (enabled) {
+                "Auto Approve ON — tombol Allow/Always Allow di chat Muse.ai otomatis disetujui."
+            } else {
+                "Auto Approve OFF."
+            },
         )
     }
 

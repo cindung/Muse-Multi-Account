@@ -2,6 +2,7 @@ package com.masdien.musemulti.android
 
 import com.masdien.musemulti.android.data.BackupParseResult
 import com.masdien.musemulti.android.data.ConfigStore
+import com.masdien.musemulti.android.data.MuseAutoApproveScript
 import com.masdien.musemulti.android.data.MuseConstants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -346,6 +347,32 @@ class ConfigStoreTest {
             val reloadedAfterDelete = ConfigStore(dir)
             assertTrue(reloadedAfterDelete.loadAccounts().isEmpty())
             assertTrue(reloadedAfterDelete.getConfig().categories.first().accountIds.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+            Unit
+        }
+    }
+
+    @Test
+    fun autoApproveDefaultsOffPersistsAndOnlyAllowsEligibleMuseChatUrls() {
+        val dir = Files.createTempDirectory("muse-android-approve-").toFile()
+        try {
+            val store = ConfigStore(dir)
+            assertFalse(store.getConfig().autoApproveEnabled)
+            store.setAutoApproveEnabled(true)
+            assertTrue(store.getConfig().autoApproveEnabled)
+            assertTrue(ConfigStore(dir).getConfig().autoApproveEnabled)
+
+            assertTrue(MuseAutoApproveScript.isEligibleMuseChatUrl("https://muse.ai"))
+            assertTrue(MuseAutoApproveScript.isEligibleMuseChatUrl("https://muse.ai/chat/123"))
+            assertTrue(MuseAutoApproveScript.isEligibleMuseChatUrl("https://app.muse.ai/threads"))
+            assertFalse(MuseAutoApproveScript.isEligibleMuseChatUrl("https://muse.ai/login"))
+            assertFalse(MuseAutoApproveScript.isEligibleMuseChatUrl("https://muse.ai/auth/callback"))
+            assertFalse(MuseAutoApproveScript.isEligibleMuseChatUrl("https://muse.ai/settings/billing"))
+            assertFalse(MuseAutoApproveScript.isEligibleMuseChatUrl("http://muse.ai/chat"))
+            assertFalse(MuseAutoApproveScript.isEligibleMuseChatUrl("https://accounts.google.com/o/oauth2/auth"))
+            assertFalse(MuseAutoApproveScript.isEligibleMuseChatUrl("https://challenges.cloudflare.com/turnstile"))
+            assertFalse(MuseAutoApproveScript.isEligibleMuseChatUrl(""))
         } finally {
             dir.deleteRecursively()
             Unit

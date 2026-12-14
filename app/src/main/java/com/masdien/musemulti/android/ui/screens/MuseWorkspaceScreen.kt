@@ -53,6 +53,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Refresh
@@ -123,6 +124,7 @@ private val DOCK_TILE_BG = Color(0xFF1F232C)
 private val DOCK_BORDER = Color(0x2BFFFFFF)
 private val DOCK_TEXT_PRIMARY = Color(0xFFF5F7FA)
 private val DOCK_TEXT_SECONDARY = Color(0xFF9AA0AE)
+private val DOCK_GREEN = Color(0xFF34C759)
 
 private val ALLOWED_REMOTE_HOSTS = setOf(
     "muse.ai",
@@ -339,6 +341,7 @@ fun MuseWorkspaceScreen(
                     initialUrl = vm.getInitialUrlForSlot(activeAcc.slotId),
                     bridge = vm.webViewBridge,
                     onUrlCommitted = { url -> vm.recordLastUrl(activeAcc.slotId, url) },
+                    onPageReady = { wv -> vm.syncAutoApproveForWebView(wv) },
                     onStatus = { status -> vm.updateRuntimeStatus(activeAcc.slotId, status) },
                 )
             }
@@ -377,6 +380,12 @@ fun MuseWorkspaceScreen(
     LaunchedEffect(showQuickSwitcher, showSnippetsSheet, popupWebView, activeWebView) {
         if (!showQuickSwitcher && !showSnippetsSheet && popupWebView == null && activeWebView != null) {
             activeWebView.post { ensureWebViewInputFocus(activeWebView) }
+        }
+    }
+
+    LaunchedEffect(config.autoApproveEnabled, activeWebView) {
+        if (activeWebView != null) {
+            vm.syncAutoApproveForWebView(activeWebView)
         }
     }
 
@@ -523,6 +532,7 @@ fun MuseWorkspaceScreen(
                 name = activeAcc.name,
                 color = pillColor,
                 hasUnread = discussionUnreadCount > 0,
+                autoApproveEnabled = config.autoApproveEnabled,
                 savedPosition = config.pillPosition,
                 onSavePosition = vm::savePillPosition,
                 onOpenMenu = { showQuickSwitcher = true },
@@ -561,6 +571,9 @@ fun MuseWorkspaceScreen(
                 val url = activeWebView?.url?.takeIf { it.startsWith("https://") } ?: MuseConstants.MUSE_URL
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                 showQuickSwitcher = false
+            },
+            onToggleAutoApprove = {
+                vm.setAutoApproveEnabled(!config.autoApproveEnabled)
             },
             onNavigate = { dest ->
                 showQuickSwitcher = false
@@ -624,6 +637,7 @@ private fun FloatingAccountPillOverlay(
     name: String,
     color: Color,
     hasUnread: Boolean,
+    autoApproveEnabled: Boolean,
     savedPosition: com.masdien.musemulti.android.data.PillPositionConfig,
     onSavePosition: (Float, Float) -> Unit,
     onOpenMenu: () -> Unit,
@@ -653,6 +667,7 @@ private fun FloatingAccountPillOverlay(
                 name = name,
                 color = color,
                 hasUnread = hasUnread,
+                autoApproveEnabled = autoApproveEnabled,
                 modifier = Modifier
                     .offset {
                         val maxX = (containerSize.width - pillSize.width - edgeMarginPx * 2).coerceAtLeast(0)
@@ -695,6 +710,7 @@ private fun AssistiveTouchDockButton(
     name: String,
     color: Color,
     hasUnread: Boolean,
+    autoApproveEnabled: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -708,7 +724,7 @@ private fun AssistiveTouchDockButton(
         color = DOCK_BTN_BG,
         tonalElevation = 0.dp,
         shadowElevation = 4.dp,
-        border = BorderStroke(1.dp, DOCK_BORDER),
+        border = BorderStroke(1.dp, if (autoApproveEnabled) DOCK_GREEN.copy(alpha = 0.65f) else DOCK_BORDER),
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -740,6 +756,17 @@ private fun AssistiveTouchDockButton(
                         .border(1.dp, DOCK_BTN_BG, CircleShape),
                 )
             }
+            if (autoApproveEnabled) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(DOCK_GREEN)
+                        .border(1.dp, DOCK_BTN_BG, CircleShape),
+                )
+            }
         }
     }
 }
@@ -758,6 +785,7 @@ private fun FloatingDockDialog(
     onDismiss: () -> Unit,
     onReload: () -> Unit,
     onOpenBrowser: () -> Unit,
+    onToggleAutoApprove: () -> Unit,
     onNavigate: (AppDestination) -> Unit,
     onOpenSnippets: () -> Unit,
     onSelectAccount: (String, String?) -> Unit,
@@ -823,6 +851,17 @@ private fun FloatingDockDialog(
                             color = DOCK_TEXT_SECONDARY,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenBrowser,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = "Buka di Browser",
+                            tint = DOCK_TEXT_SECONDARY,
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                     IconButton(
@@ -961,11 +1000,12 @@ private fun FloatingDockDialog(
                             onClick = { onNavigate(AppDestination.ACCOUNTS) },
                         )
                         DockActionTile(
-                            icon = Icons.Rounded.Forum,
-                            label = if (unreadDiscussion > 0) "Diskusi ($unreadDiscussion)" else "Diskusi",
-                            highlighted = unreadDiscussion > 0,
+                            icon = Icons.Rounded.Bolt,
+                            label = if (config.autoApproveEnabled) "Approve ON" else "Approve OFF",
+                            highlighted = config.autoApproveEnabled,
+                            accentColor = DOCK_GREEN,
                             modifier = Modifier.weight(1f),
-                            onClick = { onNavigate(AppDestination.DISCUSSION) },
+                            onClick = onToggleAutoApprove,
                         )
                     }
                     Row(
@@ -973,16 +1013,17 @@ private fun FloatingDockDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         DockActionTile(
-                            icon = Icons.Rounded.Bolt,
+                            icon = Icons.Rounded.Forum,
+                            label = if (unreadDiscussion > 0) "Diskusi ($unreadDiscussion)" else "Diskusi",
+                            highlighted = unreadDiscussion > 0,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onNavigate(AppDestination.DISCUSSION) },
+                        )
+                        DockActionTile(
+                            icon = Icons.Rounded.Description,
                             label = "Prompt (${config.snippets.size})",
                             modifier = Modifier.weight(1f),
                             onClick = onOpenSnippets,
-                        )
-                        DockActionTile(
-                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                            label = "Browser",
-                            modifier = Modifier.weight(1f),
-                            onClick = onOpenBrowser,
                         )
                         DockActionTile(
                             icon = Icons.Rounded.Settings,
@@ -1028,15 +1069,16 @@ private fun DockActionTile(
     label: String,
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        color = if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else DOCK_TILE_BG,
+        color = if (highlighted) accentColor.copy(alpha = 0.18f) else DOCK_TILE_BG,
         border = BorderStroke(
             1.dp,
-            if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else Color(0x1CFFFFFF),
+            if (highlighted) accentColor.copy(alpha = 0.65f) else Color(0x1CFFFFFF),
         ),
         modifier = modifier.height(62.dp),
     ) {
@@ -1050,7 +1092,7 @@ private fun DockActionTile(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (highlighted) MaterialTheme.colorScheme.primary else DOCK_TEXT_PRIMARY,
+                tint = if (highlighted) accentColor else DOCK_TEXT_PRIMARY,
                 modifier = Modifier.size(19.dp),
             )
             Spacer(Modifier.height(4.dp))
@@ -1103,6 +1145,7 @@ private fun createConfiguredWebView(
     initialUrl: String,
     bridge: WebViewHostBridge,
     onUrlCommitted: (String?) -> Unit,
+    onPageReady: (WebView?) -> Unit,
     onStatus: (AccountRuntimeStatus) -> Unit,
 ): WebView {
     return WebView(MutableContextWrapper(context)).apply {
@@ -1131,6 +1174,7 @@ private fun createConfiguredWebView(
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 onUrlCommitted(url)
+                onPageReady(view)
                 val lower = url.orEmpty().lowercase()
                 val looksLogin = lower.contains("login") || lower.contains("signin") || lower.contains("/auth")
                 onStatus(if (looksLogin) AccountRuntimeStatus.LoginRequired else AccountRuntimeStatus.Online)

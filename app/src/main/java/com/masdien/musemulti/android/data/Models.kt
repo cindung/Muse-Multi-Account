@@ -118,6 +118,7 @@ data class AppConfig(
     val theme: String = "system",
     val notificationsEnabled: Boolean = false,
     val discussionNotificationsEnabled: Boolean = false,
+    val autoApproveEnabled: Boolean = false,
     val appLockEnabled: Boolean = false,
     val tabOrder: List<String> = emptyList(),
     val lastActiveView: String = "accounts",

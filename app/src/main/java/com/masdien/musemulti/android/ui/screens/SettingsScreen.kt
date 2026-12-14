@@ -280,9 +280,28 @@ fun SettingsScreen(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // 2d. Notifikasi & Keamanan (Default OFF)
+            // 2d. Notifikasi, Otomasi & Keamanan (Default OFF)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Notifikasi & Kunci Aplikasi", style = MaterialTheme.typography.titleSmall)
+                Text("Notifikasi, Otomasi & Kunci Aplikasi", style = MaterialTheme.typography.titleSmall)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Auto Approve Muse.ai", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Otomatis menyetujui tombol Allow / Always Allow di chat Muse.ai (default OFF). Tidak berjalan di halaman login, CAPTCHA, atau dialog hapus.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.config.autoApproveEnabled,
+                        onCheckedChange = { enable -> vm.setAutoApproveEnabled(enable) },
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
