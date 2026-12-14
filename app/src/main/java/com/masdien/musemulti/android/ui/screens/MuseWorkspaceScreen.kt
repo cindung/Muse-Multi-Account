@@ -25,19 +25,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -45,32 +44,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -89,16 +85,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -116,10 +117,12 @@ import com.masdien.musemulti.android.data.MuseConstants
 import kotlin.math.roundToInt
 
 private val MUSE_CANVAS_DARK = Color(0xFF121212)
-private val PILL_SURFACE_DARK = Color(0xE61F2229)
-private val PILL_TEXT_LIGHT = Color(0xFFF3F4F6)
-private val PILL_ICON_LIGHT = Color(0xB3F3F4F6)
-private val PILL_BORDER_LIGHT = Color(0x33FFFFFF)
+private val DOCK_BTN_BG = Color(0xE8181B22)
+private val DOCK_PANEL_BG = Color(0xF516181F)
+private val DOCK_TILE_BG = Color(0xFF1F232C)
+private val DOCK_BORDER = Color(0x2BFFFFFF)
+private val DOCK_TEXT_PRIMARY = Color(0xFFF5F7FA)
+private val DOCK_TEXT_SECONDARY = Color(0xFF9AA0AE)
 
 private val ALLOWED_REMOTE_HOSTS = setOf(
     "muse.ai",
@@ -533,45 +536,45 @@ fun MuseWorkspaceScreen(
             is AppUpdateState.ReadyToInstall -> "Update ${upd.info.tag} siap dipasang — buka Setelan"
             else -> null
         }
-        ModalBottomSheet(onDismissRequest = { showQuickSwitcher = false }) {
-            val orderedAccounts = remember(accounts, config) {
-                ConfigStore.orderedAccounts(accounts, config, null)
-            }
-            val orderedCategories = remember(config.categories) {
-                ConfigStore.orderedCategoriesFlat(config.categories)
-            }
-            QuickSwitcherSheetContent(
-                activeAccount = activeAcc,
-                activeCategoryId = activeCategoryId,
-                accounts = orderedAccounts,
-                config = config,
-                orderedCategories = orderedCategories,
-                runtimeStatuses = runtimeStatuses,
-                unreadDiscussion = discussionUnreadCount,
-                updateNotice = updateNotice,
-                onReload = {
-                    vm.reloadWebView(activeAcc.slotId)
-                    showQuickSwitcher = false
-                },
-                onOpenBrowser = {
-                    val url = activeWebView?.url?.takeIf { it.startsWith("https://") } ?: MuseConstants.MUSE_URL
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    showQuickSwitcher = false
-                },
-                onNavigate = { dest ->
-                    showQuickSwitcher = false
-                    vm.setDestination(dest)
-                },
-                onOpenSnippets = {
-                    showQuickSwitcher = false
-                    showSnippetsSheet = true
-                },
-                onSelectAccount = { slotId, catId ->
-                    showQuickSwitcher = false
-                    vm.openAccountInMuse(slotId, catId)
-                },
-            )
+        val orderedAccounts = remember(accounts, config) {
+            ConfigStore.orderedAccounts(accounts, config, null)
         }
+        val orderedCategories = remember(config.categories) {
+            ConfigStore.orderedCategoriesFlat(config.categories)
+        }
+        FloatingDockDialog(
+            activeAccount = activeAcc,
+            activeIndex = activeIndex,
+            activeCategoryId = activeCategoryId,
+            accounts = orderedAccounts,
+            config = config,
+            orderedCategories = orderedCategories,
+            runtimeStatuses = runtimeStatuses,
+            unreadDiscussion = discussionUnreadCount,
+            updateNotice = updateNotice,
+            onDismiss = { showQuickSwitcher = false },
+            onReload = {
+                vm.reloadWebView(activeAcc.slotId)
+                showQuickSwitcher = false
+            },
+            onOpenBrowser = {
+                val url = activeWebView?.url?.takeIf { it.startsWith("https://") } ?: MuseConstants.MUSE_URL
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                showQuickSwitcher = false
+            },
+            onNavigate = { dest ->
+                showQuickSwitcher = false
+                vm.setDestination(dest)
+            },
+            onOpenSnippets = {
+                showQuickSwitcher = false
+                showSnippetsSheet = true
+            },
+            onSelectAccount = { slotId, catId ->
+                showQuickSwitcher = false
+                vm.openAccountInMuse(slotId, catId)
+            },
+        )
     }
 
     if (showSnippetsSheet) {
@@ -646,7 +649,7 @@ private fun FloatingAccountPillOverlay(
             .onSizeChanged { containerSize = it },
     ) {
         if (containerSize.width > 0 && containerSize.height > 0) {
-            FloatingAccountPill(
+            AssistiveTouchDockButton(
                 name = name,
                 color = color,
                 hasUnread = hasUnread,
@@ -688,63 +691,63 @@ private fun FloatingAccountPillOverlay(
 }
 
 @Composable
-private fun FloatingAccountPill(
+private fun AssistiveTouchDockButton(
     name: String,
     color: Color,
     hasUnread: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val initial = name.firstOrNull()?.uppercaseChar()?.toString() ?: "M"
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(50))
+            .size(46.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(50),
-        color = PILL_SURFACE_DARK,
-        tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, PILL_BORDER_LIGHT),
+        shape = RoundedCornerShape(14.dp),
+        color = DOCK_BTN_BG,
+        tonalElevation = 0.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, DOCK_BORDER),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(30.dp)
                     .clip(CircleShape)
-                    .background(color),
-            )
-            Text(
-                text = name,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = PILL_TEXT_LIGHT,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+                    .background(Color(0x18FFFFFF))
+                    .border(1.5.dp, color.copy(alpha = 0.92f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = initial,
+                    color = DOCK_TEXT_PRIMARY,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
             if (hasUnread) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(8.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
+                        .background(MaterialTheme.colorScheme.primary)
+                        .border(1.dp, DOCK_BTN_BG, CircleShape),
                 )
             }
-            Icon(
-                imageVector = Icons.Rounded.UnfoldMore,
-                contentDescription = "Ganti akun atau menu",
-                tint = PILL_ICON_LIGHT,
-                modifier = Modifier.size(15.dp),
-            )
         }
     }
 }
 
 @Composable
-private fun QuickSwitcherSheetContent(
+private fun FloatingDockDialog(
     activeAccount: AccountItem,
+    activeIndex: Int,
     activeCategoryId: String?,
     accounts: List<AccountItem>,
     config: AppConfig,
@@ -752,198 +755,240 @@ private fun QuickSwitcherSheetContent(
     runtimeStatuses: Map<String, AccountRuntimeStatus>,
     unreadDiscussion: Int,
     updateNotice: String? = null,
+    onDismiss: () -> Unit,
     onReload: () -> Unit,
     onOpenBrowser: () -> Unit,
     onNavigate: (AppDestination) -> Unit,
-    onOpenSnippets: () -> Unit = {},
+    onOpenSnippets: () -> Unit,
     onSelectAccount: (String, String?) -> Unit,
 ) {
-    val uncategorized = remember(accounts, config.categories) {
-        val catMemberIds = config.categories.flatMap { it.accountIds }.toSet()
-        accounts.filterNot { it.slotId in catMemberIds }
+    var selectedCatId by rememberSaveable(activeCategoryId) { mutableStateOf(activeCategoryId) }
+    val visibleAccounts = remember(accounts, config, selectedCatId) {
+        if (selectedCatId == null) accounts
+        else ConfigStore.orderedAccounts(accounts, config, selectedCatId)
     }
-    val accountsByCategoryId = remember(accounts, config, orderedCategories) {
-        orderedCategories.associate { (cat, _) ->
-            cat.id to ConfigStore.orderedAccounts(accounts, config, cat.id)
-        }
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    val activeColor = accountAvatarColor(activeAccount, activeIndex)
+    val activeInitial = activeAccount.name.firstOrNull()?.uppercaseChar()?.toString() ?: "M"
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = activeAccount.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (activeAccount.note.isNotBlank()) {
-                    Text(
-                        text = activeAccount.note,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            IconButton(onClick = onReload) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Muat ulang")
-            }
-            IconButton(onClick = onOpenBrowser) {
-                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Buka di browser")
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilledTonalButton(
-                onClick = { onNavigate(AppDestination.ACCOUNTS) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
-            ) {
-                Icon(Icons.Rounded.Group, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = "Akun (${accounts.size})",
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                )
-            }
-            FilledTonalButton(
-                onClick = { onNavigate(AppDestination.DISCUSSION) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
-            ) {
-                Icon(Icons.Rounded.Forum, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = if (unreadDiscussion > 0) "Diskusi ($unreadDiscussion)" else "Diskusi",
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                )
-            }
-            FilledTonalButton(
-                onClick = { onNavigate(AppDestination.SETTINGS) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
-            ) {
-                Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = "Setelan",
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                )
-            }
-        }
-
-        OutlinedButton(
-            onClick = onOpenSnippets,
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 42.dp),
-        ) {
-            Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Prompt Cepat (${config.snippets.size})", style = MaterialTheme.typography.labelMedium)
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        if (!updateNotice.isNullOrEmpty()) {
-            Surface(
-                onClick = { onNavigate(AppDestination.SETTINGS) },
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = updateNotice,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                )
-            }
-        }
-
-        Text(
-            text = "Pindah Akun Muse",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        LazyColumn(
+        Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 340.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .fillMaxWidth(0.90f)
+                .widthIn(max = 340.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = DOCK_PANEL_BG,
+            tonalElevation = 0.dp,
+            shadowElevation = 12.dp,
+            border = BorderStroke(1.dp, DOCK_BORDER),
         ) {
-            if (orderedCategories.isEmpty()) {
-                itemsIndexed(accounts, key = { _, acc -> acc.slotId }) { idx, acc ->
-                    QuickSwitcherAccountRow(
-                        acc = acc,
-                        idx = idx,
-                        isActive = acc.slotId == activeAccount.slotId,
-                        rtStatus = runtimeStatuses[acc.slotId],
-                        onClick = { onSelectAccount(acc.slotId, null) },
-                    )
-                }
-            } else {
-                for ((cat, depth) in orderedCategories) {
-                    val catAccounts = accountsByCategoryId[cat.id].orEmpty()
-                    if (catAccounts.isEmpty()) continue
-                    item(key = "qs_hdr_${cat.id}") {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(activeColor),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
-                            text = "${if (depth > 0) "└ " else ""}${cat.name} (${catAccounts.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .padding(start = (depth * 10 + 4).dp, top = 6.dp, bottom = 2.dp),
+                            text = activeInitial,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
-                    itemsIndexed(catAccounts, key = { _, acc -> "qs_${cat.id}_${acc.slotId}" }) { idx, acc ->
-                        val isActive = acc.slotId == activeAccount.slotId &&
-                            (activeCategoryId == cat.id || activeCategoryId == null)
-                        QuickSwitcherAccountRow(
-                            acc = acc,
-                            idx = idx,
-                            isActive = isActive,
-                            rtStatus = runtimeStatuses[acc.slotId],
-                            modifier = Modifier.padding(start = (depth * 10 + 6).dp),
-                            onClick = { onSelectAccount(acc.slotId, cat.id) },
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeAccount.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DOCK_TEXT_PRIMARY,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val sub = activeAccount.note.ifBlank { "Akun aktif (${accounts.size} total)" }
+                        Text(
+                            text = sub,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DOCK_TEXT_SECONDARY,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Tutup Floating Dock",
+                            tint = DOCK_TEXT_SECONDARY,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
-                if (uncategorized.isNotEmpty()) {
-                    item(key = "qs_hdr_uncat") {
+
+                if (!updateNotice.isNullOrEmpty()) {
+                    Surface(
+                        onClick = { onNavigate(AppDestination.SETTINGS) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(
-                            text = "Tanpa Kategori (${uncategorized.size})",
+                            text = updateNotice,
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         )
                     }
-                    itemsIndexed(uncategorized, key = { _, acc -> "qs_uncat_${acc.slotId}" }) { idx, acc ->
-                        QuickSwitcherAccountRow(
-                            acc = acc,
-                            idx = idx,
-                            isActive = acc.slotId == activeAccount.slotId && activeCategoryId == null,
-                            rtStatus = runtimeStatuses[acc.slotId],
-                            modifier = Modifier.padding(start = 6.dp),
-                            onClick = { onSelectAccount(acc.slotId, null) },
+                }
+
+                if (orderedCategories.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        item(key = "dock_cat_all") {
+                            DockCategoryChip(
+                                label = "Semua",
+                                selected = selectedCatId == null,
+                                onClick = { selectedCatId = null },
+                            )
+                        }
+                        itemsIndexed(orderedCategories, key = { _, pair -> pair.first.id }) { _, (cat, _) ->
+                            DockCategoryChip(
+                                label = cat.name,
+                                selected = selectedCatId == cat.id,
+                                onClick = { selectedCatId = cat.id },
+                            )
+                        }
+                    }
+                }
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    itemsIndexed(visibleAccounts, key = { _, acc -> acc.slotId }) { idx, acc ->
+                        val isSelected = acc.slotId == activeAccount.slotId
+                        val isOnline = runtimeStatuses[acc.slotId] is AccountRuntimeStatus.Online
+                        val avatarBg = accountAvatarColor(acc, idx)
+                        val accInit = acc.name.firstOrNull()?.uppercaseChar()?.toString() ?: "M"
+
+                        Surface(
+                            onClick = { onSelectAccount(acc.slotId, selectedCatId) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) Color(0x20FFFFFF) else Color.Transparent,
+                            border = if (isSelected) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.width(66.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.BottomEnd) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(avatarBg),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = accInit,
+                                            color = Color.White,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    if (isOnline) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF34C759))
+                                                .border(1.5.dp, DOCK_PANEL_BG, CircleShape),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = acc.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isSelected) DOCK_TEXT_PRIMARY else DOCK_TEXT_SECONDARY,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = Color(0x1EFFFFFF))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DockActionTile(
+                            icon = Icons.Rounded.Refresh,
+                            label = "Muat Ulang",
+                            modifier = Modifier.weight(1f),
+                            onClick = onReload,
+                        )
+                        DockActionTile(
+                            icon = Icons.Rounded.Group,
+                            label = "Akun (${accounts.size})",
+                            modifier = Modifier.weight(1f),
+                            onClick = { onNavigate(AppDestination.ACCOUNTS) },
+                        )
+                        DockActionTile(
+                            icon = Icons.Rounded.Forum,
+                            label = if (unreadDiscussion > 0) "Diskusi ($unreadDiscussion)" else "Diskusi",
+                            highlighted = unreadDiscussion > 0,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onNavigate(AppDestination.DISCUSSION) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DockActionTile(
+                            icon = Icons.Rounded.Bolt,
+                            label = "Prompt (${config.snippets.size})",
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenSnippets,
+                        )
+                        DockActionTile(
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            label = "Browser",
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenBrowser,
+                        )
+                        DockActionTile(
+                            icon = Icons.Rounded.Settings,
+                            label = "Setelan",
+                            modifier = Modifier.weight(1f),
+                            onClick = { onNavigate(AppDestination.SETTINGS) },
                         )
                     }
                 }
@@ -953,78 +998,70 @@ private fun QuickSwitcherSheetContent(
 }
 
 @Composable
-private fun QuickSwitcherAccountRow(
-    acc: AccountItem,
-    idx: Int,
-    isActive: Boolean,
-    rtStatus: AccountRuntimeStatus?,
-    modifier: Modifier = Modifier,
+private fun DockCategoryChip(
+    label: String,
+    selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val badgeColor = accountAvatarColor(acc, idx)
-    val initial = acc.name.firstOrNull()?.uppercaseChar()?.toString() ?: "M"
-    val rtLabel = when (rtStatus) {
-        is AccountRuntimeStatus.Online -> "Siap"
-        is AccountRuntimeStatus.Loading -> "Memuat…"
-        is AccountRuntimeStatus.LoginRequired -> "Perlu login"
-        is AccountRuntimeStatus.Error -> "Gangguan"
-        else -> "Belum dibuka"
-    }
-
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = if (isActive) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        } else {
-            Color.Transparent
-        },
-        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(50),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else DOCK_TILE_BG,
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else Color(0x1CFFFFFF),
+        ),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) DOCK_TEXT_PRIMARY else DOCK_TEXT_SECONDARY,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun DockActionTile(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else DOCK_TILE_BG,
+        border = BorderStroke(
+            1.dp,
+            if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else Color(0x1CFFFFFF),
+        ),
+        modifier = modifier.height(62.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(badgeColor),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = initial,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = acc.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val sub = if (acc.note.isNotBlank()) "${acc.note} · $rtLabel" else rtLabel
-                Text(
-                    text = sub,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (isActive) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Akun aktif",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (highlighted) MaterialTheme.colorScheme.primary else DOCK_TEXT_PRIMARY,
+                modifier = Modifier.size(19.dp),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (highlighted) DOCK_TEXT_PRIMARY else DOCK_TEXT_SECONDARY,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

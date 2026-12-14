@@ -2,6 +2,7 @@ package com.masdien.musemulti.android.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -63,13 +65,19 @@ fun MuseApp(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!useRail && !hideBottomBar) {
-                    MuseBottomBar(
-                        current = state.destination,
-                        unreadDiscussion = state.discussionUnreadCount,
-                        accountCount = state.accounts.size,
-                        hasUpdate = hasUpdate,
-                        onSelect = vm::setDestination,
-                    )
+                    Column {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                        )
+                        MuseBottomBar(
+                            current = state.destination,
+                            unreadDiscussion = state.discussionUnreadCount,
+                            accountCount = state.accounts.size,
+                            hasUpdate = hasUpdate,
+                            onSelect = vm::setDestination,
+                        )
+                    }
                 }
             },
         ) { innerPadding ->
@@ -118,7 +126,10 @@ internal fun MuseBottomBar(
     hasUpdate: Boolean = false,
     onSelect: (AppDestination) -> Unit,
 ) {
-    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+    ) {
         NavigationBarItem(
             selected = current == AppDestination.ACCOUNTS,
             onClick = { onSelect(AppDestination.ACCOUNTS) },
