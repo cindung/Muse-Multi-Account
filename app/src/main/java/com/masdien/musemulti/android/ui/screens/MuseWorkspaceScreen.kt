@@ -232,6 +232,7 @@ private fun ensureWebViewInputFocus(webView: WebView) {
     webView.isFocusableInTouchMode = true
     (webView.parent as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
     webView.onResume()
+    webView.resumeTimers()
     if (!webView.hasFocus()) {
         webView.requestFocus()
     }
@@ -276,6 +277,7 @@ fun MuseWorkspaceScreen(
     multiProfileSupported: Boolean,
     discussionUnreadCount: Int,
     updateState: AppUpdateState,
+    webViewCacheGeneration: Int = 0,
 ) {
     val context = LocalContext.current
     val activeSlot = activeSlotId
@@ -333,7 +335,7 @@ fun MuseWorkspaceScreen(
     }
 
     val activeWebView = if (activeAcc != null) {
-        remember(activeAcc.slotId) {
+        remember(activeAcc.slotId, webViewCacheGeneration) {
             vm.getOrCreateWebView(activeAcc.slotId) {
                 createConfiguredWebView(
                     context = context,
@@ -341,7 +343,10 @@ fun MuseWorkspaceScreen(
                     initialUrl = vm.getInitialUrlForSlot(activeAcc.slotId),
                     bridge = vm.webViewBridge,
                     onUrlCommitted = { url -> vm.recordLastUrl(activeAcc.slotId, url) },
-                    onPageReady = { wv -> vm.syncAutoApproveForWebView(wv) },
+                    onPageReady = { wv ->
+                        vm.markSlotPageFinished(activeAcc.slotId)
+                        vm.syncAutoApproveForWebView(activeAcc.slotId, wv)
+                    },
                     onStatus = { status -> vm.updateRuntimeStatus(activeAcc.slotId, status) },
                 )
             }
@@ -383,9 +388,9 @@ fun MuseWorkspaceScreen(
         }
     }
 
-    LaunchedEffect(config.autoApproveEnabled, activeWebView) {
-        if (activeWebView != null) {
-            vm.syncAutoApproveForWebView(activeWebView)
+    LaunchedEffect(config.autoApproveEnabled, activeAcc?.slotId, activeWebView) {
+        if (activeAcc != null && activeWebView != null) {
+            vm.syncAutoApproveForWebView(activeAcc.slotId, activeWebView)
         }
     }
 
@@ -1123,10 +1128,12 @@ private fun configureAccountProfileCookies(webView: WebView, slotId: String) {
 }
 
 private fun configureWebViewThemeAndSecurity(webView: WebView, supportMultipleWindows: Boolean) {
-    webView.setBackgroundColor(0xFF121212.toInt())
+    webView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
     webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
+        useWideViewPort = true
+        loadWithOverviewMode = true
         allowFileAccess = false
         allowContentAccess = false
         setSupportMultipleWindows(supportMultipleWindows)

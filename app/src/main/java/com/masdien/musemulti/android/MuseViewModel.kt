@@ -102,6 +102,7 @@ data class MuseUiState(
     val pendingDriveSyncJson: String? = null,
     val pendingDriveSyncSummary: BackupSummary? = null,
     val updateState: AppUpdateState = AppUpdateState.Idle,
+    val webViewCacheGeneration: Int = 0,
 )
 
 class MuseViewModel(application: Application) : AndroidViewModel(application) {
@@ -113,6 +114,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     val webViewBridge = WebViewHostBridge()
 
     private val webViewCache = LinkedHashMap<String, WebView>(8, 0.75f, true)
+    private val loadedSlots = mutableSetOf<String>()
     private val lastUrlsBySlot = mutableMapOf<String, String>()
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pollingJob: Job? = null
@@ -162,9 +164,13 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
 
     fun recordLastUrl(slotId: String, url: String?) {
         val clean = url?.trim().orEmpty()
-        if (clean.startsWith("https://", ignoreCase = true) && !clean.equals("about:blank", ignoreCase = true)) {
+        if (MuseAutoApproveScript.isEligibleMuseChatUrl(clean)) {
             lastUrlsBySlot[slotId] = clean
         }
+    }
+
+    fun markSlotPageFinished(slotId: String) {
+        loadedSlots.add(slotId)
     }
 
     fun getOrCreateWebView(slotId: String, factory: () -> WebView): WebView {
@@ -181,13 +187,16 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         }
         webViewCache[slotId]?.let { wv ->
             wv.onResume()
-            syncAutoApproveForWebView(wv)
+            wv.resumeTimers()
+            if (slotId in loadedSlots) {
+                syncAutoApproveForWebView(slotId, wv)
+            }
         }
         evictInactiveWebViews(maxKeep = MAX_LIVE_WEBVIEWS, protectSlotId = slotId)
     }
 
-    fun syncAutoApproveForWebView(webView: WebView?) {
-        if (webView == null) return
+    fun syncAutoApproveForWebView(slotId: String, webView: WebView?) {
+        if (webView == null || slotId !in loadedSlots) return
         MuseAutoApproveScript.applyToWebView(webView, _uiState.value.config.autoApproveEnabled)
     }
 
@@ -224,12 +233,16 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
             evictedIds.add(victimKey)
         }
         if (evictedIds.isNotEmpty()) {
+            loadedSlots.removeAll(evictedIds.toSet())
             _uiState.update { st ->
                 val nextStatuses = st.runtimeStatuses.toMutableMap()
                 for (id in evictedIds) {
                     nextStatuses[id] = AccountRuntimeStatus.Unloaded
                 }
-                st.copy(runtimeStatuses = nextStatuses)
+                st.copy(
+                    runtimeStatuses = nextStatuses,
+                    webViewCacheGeneration = st.webViewCacheGeneration + 1,
+                )
             }
         }
     }
@@ -265,6 +278,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     fun reloadWebView(slotId: String) {
         val wv = webViewCache[slotId]
         if (wv != null) {
+            loadedSlots.remove(slotId)
             updateRuntimeStatus(slotId, AccountRuntimeStatus.Loading)
             wv.reload()
         }
@@ -375,6 +389,8 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
         val deletedName = _uiState.value.accounts.firstOrNull { it.slotId == slotId }?.name ?: slotId
         if (!store.removeAccount(slotId)) return
 
+        loadedSlots.remove(slotId)
+        lastUrlsBySlot.remove(slotId)
         webViewCache.remove(slotId)?.let { wv ->
             wv.stopLoading()
             wv.destroy()
@@ -890,8 +906,10 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
     fun setAutoApproveEnabled(enabled: Boolean) {
         store.setAutoApproveEnabled(enabled)
         refreshStoreState()
-        webViewCache.values.forEach { wv ->
-            MuseAutoApproveScript.applyToWebView(wv, enabled)
+        for ((sid, wv) in webViewCache) {
+            if (sid in loadedSlots) {
+                MuseAutoApproveScript.applyToWebView(wv, enabled)
+            }
         }
         _snackbarEvents.tryEmit(
             if (enabled) {
@@ -995,6 +1013,7 @@ class MuseViewModel(application: Application) : AndroidViewModel(application) {
             wv.destroy()
         }
         webViewCache.clear()
+        loadedSlots.clear()
         lastUrlsBySlot.clear()
         super.onCleared()
     }

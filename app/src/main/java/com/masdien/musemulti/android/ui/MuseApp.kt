@@ -109,6 +109,7 @@ fun MuseApp(
                             multiProfileSupported = state.multiProfileSupported,
                             discussionUnreadCount = state.discussionUnreadCount,
                             updateState = state.updateState,
+                            webViewCacheGeneration = state.webViewCacheGeneration,
                         )
                         AppDestination.SETTINGS -> SettingsScreen(vm = vm, state = state)
                     }
